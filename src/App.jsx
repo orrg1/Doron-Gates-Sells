@@ -440,7 +440,7 @@ const StockCountPage = ({ isDarkMode }) => {
           <input type="search" value={q} onChange={e => setQ(e.target.value)} placeholder='מק"ט או תיאור (אפשר עם *)' aria-label="חיפוש מוצר לספירה" enterKeyHint="search"
             className={`w-full pr-9 pl-3 py-3 rounded-xl border text-base focus:outline-none focus:ring-2 focus:ring-blue-500 ${isDarkMode ? 'bg-slate-900 border-slate-700 text-white placeholder-slate-500' : 'bg-slate-50 border-slate-200'}`} />
         </div>
-        {!catalog.length && <p className={`text-sm ${isDarkMode ? 'text-orange-300' : 'text-orange-700'}`}>אין עדיין רשימת פריטים — סנכרן מ-Priority (רכש ← קבצים והגדרות תכנון).</p>}
+        {!catalog.length && <p className={`text-sm ${isDarkMode ? 'text-orange-300' : 'text-orange-700'}`}>אין עדיין רשימת פריטים — סנכרן מ-Priority (מרכז הסנכרונים בתפריט).</p>}
         {q.trim() && (
           <div className={`rounded-xl border ${isDarkMode ? 'border-slate-700' : 'border-slate-200'}`}>
             <div className={`flex items-center gap-2 px-3 py-2 text-xs border-b ${isDarkMode ? 'border-slate-700' : 'border-slate-100'} ${muted}`}>
@@ -1448,7 +1448,7 @@ const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpen
       <div className="flex flex-col items-center justify-center py-20 text-center">
         <Home className={`w-12 h-12 mb-3 ${isDarkMode ? 'text-slate-600' : 'text-slate-300'}`} />
         <h3 className={`text-xl font-bold ${strong}`}>ברוך הבא ל-BizData Pro</h3>
-        <p className={`mt-2 max-w-sm ${muted}`}>סנכרן מ-Priority (רכש ← קבצים והגדרות תכנון) כדי לראות כאן את התמונה המלאה.</p>
+        <p className={`mt-2 max-w-sm ${muted}`}>סנכרן מ-Priority (מרכז הסנכרונים בתפריט) כדי לראות כאן את התמונה המלאה.</p>
       </div>
     );
   }
@@ -8796,10 +8796,10 @@ const App = ({ access = { full: true, areas: [] } }) => {
           ))}
         </nav>
         <div className={`p-3 border-t border-white/10 space-y-2`}>
-          {full && <button type="button" onClick={requestPrioritySync} title="מרכז הסנכרונים — סנכרון מ-Priority, מצב, מכסת שורות והיסטוריה"
+          {full && <button type="button" onClick={requestPrioritySync} title="סנכרון מ-Priority: סנכרון עכשיו או של חלק אחד, מצב, מכסת שורות והיסטוריה"
             className={`w-full flex items-center gap-3 p-2.5 rounded-xl transition-colors group hover:bg-white/10 ${isSidebarCollapsed?'justify-center':''}`}>
             {prioritySync.busy ? <Loader2 className="w-5 h-5 text-blue-400 shrink-0 animate-spin"/> : prioritySync.problem ? <AlertTriangle className="w-5 h-5 text-red-400 shrink-0"/> : <Activity className="w-5 h-5 text-emerald-400 shrink-0 group-hover:text-emerald-300"/>}
-            {!isSidebarCollapsed && <span className="text-sm font-medium text-slate-300 group-hover:text-white text-right">סנכרן מ-Priority
+            {!isSidebarCollapsed && <span className="text-sm font-medium text-slate-300 group-hover:text-white text-right">מרכז הסנכרונים
               <span className={`block text-[11px] ${prioritySync.problem && !prioritySync.busy ? 'text-red-400' : 'text-slate-500'}`}>{prioritySync.busy ? 'מסנכרן…' : prioritySync.problem ? 'יש תקלה — לפרטים' : (prioritySync.lastOk || lastSyncAt) ? `לאחרונה ${new Date(prioritySync.lastOk || lastSyncAt).toLocaleString('he-IL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}` : ''}</span></span>}
           </button>}
           {storageWarning && !isSidebarCollapsed && <div className="text-xs text-red-400 bg-red-400/10 px-3 py-2 rounded-lg flex items-center gap-2"><AlertTriangle className="w-3 h-3 shrink-0"/>אחסון מלא</div>}
@@ -8957,6 +8957,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
           </div>
         </header>
         {full && <SyncBanner sync={prioritySync} isDarkMode={isDarkMode} onOpen={requestPrioritySync}/>}
+        {full && <SyncCenter open={syncCenterOpen} onClose={()=>setSyncCenterOpen(false)} sync={prioritySync} isDarkMode={isDarkMode}/>}
 
         {/* Content */}
         <main className="relative flex-1 overflow-y-auto p-3 sm:p-6 space-y-4 sm:space-y-6 scroll-smooth max-md:pb-24">

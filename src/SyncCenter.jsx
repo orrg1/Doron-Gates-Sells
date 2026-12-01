@@ -393,7 +393,7 @@ export default function SyncCenter({ open, onClose, sync, isDarkMode }) {
                   </div>
                 </div>
               )}
-              {used === 0 && <p className={`text-xs mt-2 ${muted}`}>עוד לא נספרו שורות החודש (המונה התחיל לפעול ב-1/12/2026).</p>}
+              {used === 0 && <p className={`text-xs mt-2 ${muted}`}>עוד לא נספרו שורות החודש.</p>}
             </>}
           </Section>
 
