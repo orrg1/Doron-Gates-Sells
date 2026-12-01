@@ -1157,7 +1157,30 @@ async function pullItems(forms, query) {
     notes: balSub && balField ? [] : [`\u05D9\u05EA\u05E8\u05D5\u05EA \u05DE\u05DC\u05D0\u05D9: \u05DC\u05D0 \u05E0\u05DE\u05E6\u05D0 \u05EA\u05EA-\u05D8\u05D5\u05E4\u05E1 \u05D9\u05EA\u05E8\u05D5\u05EA \u05D1-LOGPART \u2014 \u05D4\u05DB\u05DE\u05D5\u05D9\u05D5\u05EA \u05DC\u05D0 \u05E2\u05D5\u05D3\u05DB\u05E0\u05D5`]
   };
 }
-async function pullCustomers(forms, query) {
+async function pullStock(forms, query) {
+  const d = describe(forms, "LOGPART");
+  const f = d.fields;
+  const sku = need(f, F.part, '\u05DE\u05E7"\u05D8', "LOGPART"), des = need(f, F.partDes, "\u05EA\u05D0\u05D5\u05E8", "LOGPART");
+  const st = pick(f, F.status), inv = pick(f, F.invFlag);
+  const balSub = Object.keys(d.subforms || {}).find((n) => /BAL/.test(n));
+  const balField = balSub ? pick(d.subforms[balSub], F.balance) : null;
+  if (!balSub || !balField) return { rows: [], hasBalances: false, notes: ["\u05D9\u05EA\u05E8\u05D5\u05EA \u05DE\u05DC\u05D0\u05D9: \u05DC\u05D0 \u05E0\u05DE\u05E6\u05D0 \u05EA\u05EA-\u05D8\u05D5\u05E4\u05E1 \u05D9\u05EA\u05E8\u05D5\u05EA \u05D1-LOGPART \u2014 \u05D4\u05DB\u05DE\u05D5\u05D9\u05D5\u05EA \u05DC\u05D0 \u05E2\u05D5\u05D3\u05DB\u05E0\u05D5"] };
+  const opts = { select: sel(sku, des, st, inv), expand: `${balSub}($select=${balField})` };
+  let rows;
+  try {
+    rows = await query("LOGPART", { ...opts, filter: st ? `${st} eq '\u05E4\u05E2\u05D9\u05DC'` : "" });
+  } catch (e) {
+    if (!st || /limit exceeded/i.test(e?.message || "")) throw e;
+    rows = await query("LOGPART", opts);
+  }
+  const out = [];
+  for (const r of rows) {
+    if (!r[sku] || st && r[st] && r[st] !== "\u05E4\u05E2\u05D9\u05DC" || inv && r[inv] && r[inv] !== "Y") continue;
+    out.push({ '\u05DE\u05E7"\u05D8': r[sku], "\u05EA\u05D0\u05D5\u05E8 \u05DE\u05D5\u05E6\u05E8": r[des], "\u05D9\u05EA\u05E8\u05D4": (r[balSub] || []).reduce((s, b) => s + numv(b[balField]), 0) });
+  }
+  return { rows: out, hasBalances: true, notes: [] };
+}
+async function pullCustomers(forms, query, { since = null, priceLists = false } = {}) {
   const d = describe(forms, "CUSTOMERS");
   const f = d.fields;
   const num2 = need(f, ["CUSTNAME"], "\u05DE\u05E1. \u05DC\u05E7\u05D5\u05D7", "CUSTOMERS"), name = need(f, ["CUSTDES"], "\u05E9\u05DD \u05DC\u05E7\u05D5\u05D7", "CUSTOMERS");
@@ -1171,14 +1194,24 @@ async function pullCustomers(forms, query) {
     zone: pick(f, ["ZONEDES"]),
     credit: pick(f, ["MAX_CREDIT"])
   };
-  const rows = await query("CUSTOMERS", { select: sel(num2, name, ...Object.values(cols)) });
-  const out = {};
+  if (since && !cols.created) return { customers: {}, partial: true, skipped: "\u05DC\u05E7\u05D5\u05D7\u05D5\u05EA \u05D7\u05D3\u05E9\u05D9\u05DD: \u05D0\u05D9\u05DF \u05E9\u05D3\u05D4 \u05EA\u05D0\u05E8\u05D9\u05DA \u05E4\u05EA\u05D9\u05D7\u05D4 \u05D1\u05DB\u05E8\u05D8\u05D9\u05E1 \u05DC\u05E7\u05D5\u05D7 \u2014 \u05DE\u05EA\u05E2\u05D3\u05DB\u05E0\u05D9\u05DD \u05E8\u05E7 \u05D1\u05E1\u05E0\u05DB\u05E8\u05D5\u05DF \u05D4\u05E9\u05D1\u05D5\u05E2\u05D9" };
+  const plSub = priceLists ? Object.keys(d.subforms || {}).find((n) => /^CUSTPLIST/.test(n)) : null;
+  const plField = plSub && (d.subforms[plSub] || []).includes("PLNAME") ? "PLNAME" : null;
+  const rows = await query("CUSTOMERS", {
+    select: sel(num2, name, ...Object.values(cols)),
+    filter: since ? `${cols.created} ge ${since}T00:00:00Z` : "",
+    expand: plSub && plField ? `${plSub}($select=${plField})` : ""
+  });
+  const out = {}, map = {};
   for (const r of rows) {
     const c = { num: r[num2], name: r[name] };
     for (const [k, fld] of Object.entries(cols)) if (fld) c[k] = k === "created" ? iso(r[fld]) : k === "credit" ? numv(r[fld]) || null : r[fld] || "";
     out[r[num2]] = c;
+    if (plSub && plField) (r[plSub] || []).forEach((p) => {
+      if (p[plField]) (map[p[plField]] ||= []).push(r[name] || r[num2]);
+    });
   }
-  return out;
+  return { customers: out, partial: !!since, ...plSub && plField ? { priceLists: map } : {} };
 }
 var poShape = (forms) => {
   const d = describe(forms, "PORDERS");
@@ -1342,10 +1375,62 @@ var planSteps = ({ since = {}, poFull = false, now = Date.now(), months = FULL_M
   for (const w of monthWindows(pSince, now)) steps.push({ id: `purch:${w[0].slice(0, 10)}`, w });
   return { steps, sSince, pSince };
 };
+var SYNC_PARTS = {
+  stock: { label: "\u05DE\u05DC\u05D0\u05D9", desc: "\u05D9\u05EA\u05E8\u05D5\u05EA \u05DE\u05DC\u05D0\u05D9 \u05E9\u05DC \u05D4\u05E4\u05E8\u05D9\u05D8\u05D9\u05DD \u05D4\u05E4\u05E2\u05D9\u05DC\u05D9\u05DD", est: 2500 },
+  items: { label: "\u05DB\u05E8\u05D8\u05D9\u05E1\u05D9 \u05E4\u05E8\u05D9\u05D8\u05D9\u05DD", desc: "\u05E1\u05E4\u05E7, \u05DE\u05D7\u05D9\u05E8 \u05E7\u05E0\u05D9\u05D4, \u05DE\u05E9\u05E4\u05D7\u05D4, \u05DE\u05D9\u05E0\u05D9\u05DE\u05D5\u05DD \u05D5\u05D9\u05D7\u05D9\u05D3\u05D5\u05EA \u2014 \u05DB\u05D5\u05DC\u05DC \u05E4\u05E8\u05D9\u05D8\u05D9\u05DD \u05DC\u05D0 \u05E4\u05E2\u05D9\u05DC\u05D9\u05DD (\u05DE\u05E2\u05D3\u05DB\u05DF \u05D2\u05DD \u05D0\u05EA \u05D4\u05DE\u05DC\u05D0\u05D9)", est: 4500 },
+  customers: { label: "\u05DC\u05E7\u05D5\u05D7\u05D5\u05EA \u05D5\u05DE\u05D7\u05D9\u05E8\u05D5\u05E0\u05D9\u05DD", desc: "\u05DB\u05E8\u05D8\u05D9\u05E1\u05D9 \u05D4\u05DC\u05E7\u05D5\u05D7\u05D5\u05EA, \u05D5\u05D0\u05D9\u05D6\u05D4 \u05DC\u05E7\u05D5\u05D7 \u05DE\u05E9\u05D5\u05D9\u05DA \u05DC\u05D0\u05D9\u05D6\u05D4 \u05DE\u05D7\u05D9\u05E8\u05D5\u05DF", est: 5e3 },
+  poOpen: { label: "\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05E8\u05DB\u05E9 \u05E4\u05EA\u05D5\u05D7\u05D5\u05EA", desc: "\u05DE\u05D4 \u05D4\u05D5\u05D6\u05DE\u05DF \u05DE\u05E1\u05E4\u05E7\u05D9\u05DD \u05D5\u05E2\u05D5\u05D3 \u05DC\u05D0 \u05D4\u05D2\u05D9\u05E2", est: 500 },
+  sales: { label: "\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05DE\u05DB\u05D9\u05E8\u05D4", desc: "\u05DE\u05D4 \u05E0\u05DE\u05DB\u05E8, \u05DC\u05DE\u05D9 \u05D5\u05DE\u05EA\u05D9", windowed: true, perDay: 160 },
+  purch: { label: "\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05E1\u05E4\u05E7 \u05D5\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05E8\u05DB\u05E9", desc: "\u05E7\u05E0\u05D9\u05D5\u05EA, \u05DE\u05D7\u05D9\u05E8\u05D9 \u05E7\u05E0\u05D9\u05D4, \u05D5\u05EA\u05D0\u05E8\u05D9\u05DB\u05D9 \u05E9\u05DC\u05D9\u05D7\u05D4 \u05D5\u05D0\u05E1\u05E4\u05E7\u05D4 \u05E9\u05DC \u05D4\u05D6\u05DE\u05E0\u05D5\u05EA", windowed: true, perDay: 20 }
+};
+var PART_IDS = Object.keys(SYNC_PARTS);
+var QUICK_PARTS = { stock: true, poOpen: true, sales: 3, purch: 3 };
+var NIGHTLY_PARTS = { ...QUICK_PARTS, newCustomers: 7 };
+var WEEKLY_PARTS = { items: true, customers: true, poOpen: true, sales: OVERLAP_DAYS, purch: OVERLAP_DAYS };
+var MAX_GAP_DAYS = 120;
+var partOfStep = (id) => id === "items" ? "items" : id === "stock" ? "stock" : id.startsWith("customers") ? "customers" : id === "po-open" ? "poOpen" : id.startsWith("sales:") ? "sales" : id.startsWith("purch:") || id.startsWith("po:") ? "purch" : "other";
+var planParts = ({ parts = {}, through = {}, has = {}, months = FULL_MONTHS, poFull = false, now = Date.now() }) => {
+  const fullStart = isoDaysAgo(Math.round(syncMonthsOf(months) * 30.5), now);
+  const steps = [];
+  if (parts.items) steps.push({ id: "items" });
+  else if (parts.stock) steps.push({ id: "stock" });
+  if (parts.customers) steps.push({ id: "customers" });
+  else if (parts.newCustomers) steps.push({ id: "customers-new", since: isoDaysAgo(Number(parts.newCustomers) || 7, now) });
+  if (parts.poOpen) steps.push({ id: "po-open" });
+  const since = {}, gaps = {};
+  const sinceOf = (want, slot, dataset) => {
+    if (want === "full" || !has[dataset] || !through[slot]) return null;
+    let d = isoDaysAgo(Math.max(1, Number(want) || 3), now);
+    const t = /* @__PURE__ */ new Date(through[slot] + "T00:00:00Z");
+    t.setUTCDate(t.getUTCDate() - 1);
+    const fromThrough = t.toISOString().slice(0, 10);
+    if (fromThrough < d) {
+      d = fromThrough;
+      gaps[slot] = fromThrough;
+    }
+    if (d < isoDaysAgo(MAX_GAP_DAYS, now)) d = isoDaysAgo(MAX_GAP_DAYS, now);
+    return d < fullStart ? null : d;
+  };
+  let sSince = null, pSince = null;
+  if (parts.sales) {
+    since.salesLines = sinceOf(parts.sales, "salesLines", "procSalesLines");
+    sSince = since.salesLines || fullStart;
+    for (const form of SALES_FORMS) for (const w of monthWindows(sSince, now)) steps.push({ id: `sales:${form}:${w[0].slice(0, 10)}`, form, w });
+  }
+  if (parts.purch) {
+    since.purchaseLines = sinceOf(parts.purch, "purchaseLines", "procPurchaseLines");
+    pSince = since.purchaseLines || fullStart;
+    for (const w of monthWindows(poFull ? fullStart : pSince, now)) steps.push({ id: `po:${w[0].slice(0, 10)}`, w });
+    for (const w of monthWindows(pSince, now)) steps.push({ id: `purch:${w[0].slice(0, 10)}`, w });
+  }
+  return { steps, since, sSince, pSince, gaps };
+};
 var NOT_OPEN = /not open|לא פתוח|לא ניתן להפעיל API|not in \$metadata|not in field list/i;
 async function runStep(step, { forms, query }) {
   if (step.id === "items") return pullItems(forms, query);
-  if (step.id === "customers") return { customers: await pullCustomers(forms, query) };
+  if (step.id === "stock") return pullStock(forms, query);
+  if (step.id === "customers") return pullCustomers(forms, query, { priceLists: true });
+  if (step.id === "customers-new") return pullCustomers(forms, query, { since: step.since });
   if (step.id === "po-open") return pullOpenPOs(forms, query);
   if (step.id.startsWith("po:")) return pullPoWindow(forms, query, step.w);
   if (step.id.startsWith("purch:")) return pullPurchaseWindow(forms, query, step.w);
@@ -1359,6 +1444,21 @@ async function runStep(step, { forms, query }) {
   }
   throw new Error(`unknown step ${step.id}`);
 }
+var stockSnapshot = (prevHist, stock, today) => {
+  const hist = prevHist && prevHist.days ? prevHist : { days: [] };
+  const last = {};
+  (hist.days || []).filter((dd) => dd.d !== today).forEach((day) => Object.assign(last, day.s));
+  const changes = {};
+  Object.entries(stock).forEach(([k, q]) => {
+    if (last[k] !== q) changes[k] = q;
+  });
+  Object.keys(last).forEach((k) => {
+    if (!(k in stock) && last[k] !== 0) changes[k] = 0;
+  });
+  const days = (hist.days || []).filter((dd) => dd.d !== today);
+  days.push({ d: today, s: changes, full: !days.length });
+  return { days };
+};
 function finalizeSync({ prev, payloads, failed = {}, since = {}, sSince, pSince, now = Date.now(), months = FULL_MONTHS }) {
   const A = prev.appState || {}, D = prev.datasets || {};
   const today = new Date(now).toISOString().slice(0, 10);
@@ -1408,27 +1508,41 @@ function finalizeSync({ prev, payloads, failed = {}, since = {}, sSince, pSince,
     outState.procurementInvSlots = slots;
     outState.inventoryFileName = name;
     outSets.procItemsExtra = it.extra;
-    if (it.hasBalances) {
-      const hist = D.stockHistory && D.stockHistory.days ? { ...D.stockHistory } : { days: [] };
-      const last = {};
-      (hist.days || []).filter((dd) => dd.d !== today).forEach((day) => Object.assign(last, day.s));
-      const changes = {};
-      Object.entries(nx.stock).forEach(([k, q]) => {
-        if (last[k] !== q) changes[k] = q;
-      });
-      Object.keys(last).forEach((k) => {
-        if (!(k in nx.stock) && last[k] !== 0) changes[k] = 0;
-      });
-      const days = (hist.days || []).filter((dd) => dd.d !== today);
-      days.push({ d: today, s: changes, full: !days.length });
-      outSets.stockHistory = { days };
-    }
+    if (it.hasBalances) outSets.stockHistory = stockSnapshot(D.stockHistory, nx.stock, today);
     log.push(`\u05E4\u05E8\u05D9\u05D8\u05D9\u05DD: ${parsed.length.toLocaleString()}`);
     (it.notes || []).forEach((n) => log.push(n));
   } else if (failed.items) log.push(`\u05E4\u05E8\u05D9\u05D8\u05D9\u05DD \u05DC\u05D0 \u05E2\u05D5\u05D3\u05DB\u05E0\u05D5: ${failed.items}`);
+  const so = !it && payloads.stock;
+  if (so) {
+    if (so.hasBalances) {
+      const parsed = parseInventoryFile(so.rows);
+      const nx = applyInventory({ stock: A.procurementStock, names: A.procurementNames }, parsed, { replaceStock: true, today });
+      outState.procurementStock = nx.stock;
+      outState.procurementNames = nx.names;
+      const slots = { ...A.procurementInvSlots || {} };
+      slots.product = { ...slots.product || {}, name: `Priority \u05DE\u05DC\u05D0\u05D9 ${stamp}`, total: parsed.length, withQty: parsed.length, importedAt: now };
+      outState.procurementInvSlots = slots;
+      outSets.stockHistory = stockSnapshot(D.stockHistory, nx.stock, today);
+      log.push(`\u05DE\u05DC\u05D0\u05D9: ${parsed.length.toLocaleString()} \u05E4\u05E8\u05D9\u05D8\u05D9\u05DD`);
+    }
+    (so.notes || []).forEach((n) => log.push(n));
+  } else if (failed.stock) log.push(`\u05DE\u05DC\u05D0\u05D9 \u05DC\u05D0 \u05E2\u05D5\u05D3\u05DB\u05DF: ${failed.stock}`);
   if (payloads.customers) {
     outSets.priorityCustomers = payloads.customers.customers;
     log.push(`\u05DB\u05E8\u05D8\u05D9\u05E1\u05D9 \u05DC\u05E7\u05D5\u05D7\u05D5\u05EA: ${Object.keys(payloads.customers.customers).length.toLocaleString()}`);
+    if (payloads.customers.priceLists) {
+      outSets.custPriceLists = { at: now, map: payloads.customers.priceLists };
+      log.push(`\u05DE\u05D7\u05D9\u05E8\u05D5\u05E0\u05D9\u05DD: ${Object.keys(payloads.customers.priceLists).length.toLocaleString()}`);
+    }
+  } else if (failed.customers) log.push(`\u05DC\u05E7\u05D5\u05D7\u05D5\u05EA \u05DC\u05D0 \u05E2\u05D5\u05D3\u05DB\u05E0\u05D5: ${failed.customers}`);
+  const nc = payloads["customers-new"];
+  if (nc) {
+    const n = Object.keys(nc.customers || {}).length;
+    if (n) {
+      outSets.priorityCustomers = { ...D.priorityCustomers || {}, ...nc.customers };
+      log.push(`\u05DC\u05E7\u05D5\u05D7\u05D5\u05EA \u05D7\u05D3\u05E9\u05D9\u05DD: ${n}`);
+    }
+    if (nc.skipped && !n) log.push(nc.skipped);
   }
   if (payloads["po-open"]) {
     const parsed = parsePriorityOrders(payloads["po-open"].lines);
@@ -2345,13 +2459,19 @@ var renderAlertsHtml = (a, { siteUrl }) => {
 };
 export {
   FULL_MONTHS,
+  MAX_GAP_DAYS,
   MissingFieldError,
+  NIGHTLY_PARTS,
   OVERLAP_DAYS,
+  PART_IDS,
   PURCH_HEADERS,
+  QUICK_PARTS,
   SALES_FORMS,
   SALES_HEADERS,
   SYNC_FORMS,
   SYNC_MONTH_OPTIONS,
+  SYNC_PARTS,
+  WEEKLY_PARTS,
   buildDigest,
   describeFromMetadata,
   finalizeSync,
@@ -2359,8 +2479,10 @@ export {
   mergeShipmentFile,
   monthWindows,
   parseShipments,
+  partOfStep,
   pickAlerts,
   pickMorningAlerts,
+  planParts,
   planSteps,
   renderAlertsHtml,
   renderDigestHtml,

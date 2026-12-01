@@ -6,6 +6,7 @@ import { installResizableColumns } from './resizableColumns.js';
 import { installMobileTables } from './mobileTables.js';
 import ClothingPage from './ClothingPage.jsx';
 import GadishPage from './GadishPage.jsx';
+import SyncCenter, { usePrioritySync, SyncBanner } from './SyncCenter.jsx';
 import { GADISH_KEY, GADISH_DAYS_KEY, MAIN_WH, SECOND_WH, avgDailyBySku, gadishBringList } from './core/warehouse.js';
 import { loadClothing, dueCount as clothingDueCount } from './clothingModel.js';
 import * as XLSXLib from 'xlsx';
@@ -2187,7 +2188,7 @@ const containerLinks = (contText) => {
   });
 };
 
-const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, cardRequest = null, isVisible = true, onShowPage = null, requestedView = null, onRequestedViewHandled, syncRequest = null, onSyncRequestHandled, onSyncDone, onSalesLinesChange, onCustomersChange, salesData: salesDataRaw, suppliersData = [], onOpenSupplierAnalytics, isDarkMode, apiKey, costMap, setCostMap, currencyMap, setCurrencyMap, exchangeRates, jumpTo, onJumpToSales, excludeCurrentMonth, otherSources = [] }) => {
+const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, cardRequest = null, isVisible = true, onShowPage = null, requestedView = null, onRequestedViewHandled, onOpenSyncCenter, onSalesLinesChange, onCustomersChange, salesData: salesDataRaw, suppliersData = [], onOpenSupplierAnalytics, isDarkMode, apiKey, costMap, setCostMap, currencyMap, setCurrencyMap, exchangeRates, jumpTo, onJumpToSales, excludeCurrentMonth, otherSources = [] }) => {
   const [stockMap, setStockMap] = useState(() => { try { return JSON.parse(localStorage.getItem('procurementStock')||'{}'); } catch { return {}; } });
   // SKU → product name, captured from the inventory file. Needed so items
   // that are in stock but never appear in sales can still be shown by name
@@ -4321,79 +4322,16 @@ const renderProductRow = (p) => {
 
 
 
-  // ══ PRIORITY SYNC — runs on the server (Edge Function "priority-sync") ══
-  // The website only starts a job and follows it. The server pulls in small
-  // parts (so even a full 24-month sync fits the time limits), merges into the
-  // stored data, and the page reloads to show it. The same job also runs by
-  // itself every night at 22:00.
-  const [prioSync, setPrioSync] = useState({ busy:false, log:[], errors:{}, at: (() => { try { return Number(localStorage.getItem('prioritySyncAt'))||null; } catch { return null; } })() });
+  // ══ PRIORITY SYNC — everything about it is in the sync center (SyncCenter.jsx, the sidebar button) ══
+  // Here only the "last synced" line and a chip when the last job failed.
+  const prioSync = { busy: false, at: (() => { try { return Number(localStorage.getItem('prioritySyncAt')) || null; } catch { return null; } })() };
   const [lastSyncJob, setLastSyncJob] = useState(null);
-  // How far back a sync reaches (24–60 months). More than what is already stored → the next sync pulls the whole range once.
-  const [syncMonths, setSyncMonthsState] = useState(() => { try { return Number(localStorage.getItem('prioritySyncMonths')) || 24; } catch { return 24; } });
-  const syncMonthsDone = (() => { try { return Number(localStorage.getItem('prioritySyncMonthsDone')) || 24; } catch { return 24; } })();
-  const setSyncMonths = (m) => { setSyncMonthsState(m); try { localStorage.setItem('prioritySyncMonths', String(m)); } catch { /* sent with the sync request anyway */ } }; // latest finished server sync: { status, finished_at, error }
-  const followJob = async (id) => {
-    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-    const t0 = Date.now();
-    for (;;) {
-      const { data: job, error } = await supabase.from('sync_jobs').select('id,status,log,steps,lease_until,error,finished_at').eq('id', id).maybeSingle();
-      if (error || !job) throw new Error(error?.message || 'הסנכרון לא נמצא בשרת');
-      const done = (job.steps||[]).filter(s => s.done).length, total = (job.steps||[]).length;
-      setPrioSync(s => ({ ...s, busy:true, jobId:id, log: (job.log||[]).slice(-14), progress: total ? { done, total } : null }));
-      if (job.status === 'done' || job.status === 'error') return job;
-      // Drive the job while the page is open (the scheduler also does, once a minute).
-      const leased = job.lease_until && new Date(job.lease_until) > new Date();
-      if (!leased) {
-        const { error: e2 } = await supabase.functions.invoke('priority-sync', { body: { action: 'tick' } });
-        if (e2 && Date.now() - t0 > 20 * 60000) throw new Error(e2.message);
-      } else await sleep(3000);
-    }
-  };
-  const syncFromPriority = async (full = false) => {
-    if (prioSync.busy) return;
-    setPrioSync(s => ({ ...s, busy:true, log:['מתחיל סנכרון בשרת…'], errors:{}, progress:null }));
-    try {
-      const { data: sess } = await supabase.auth.getSession();
-      if (!sess?.session) throw new Error('הסנכרון מ-Priority דורש התחברות עם Google.');
-      const { data, error } = await supabase.functions.invoke('priority-sync', { body: { action: 'start', kind: full ? 'full' : 'incremental', months: syncMonths } });
-      if (error) { let msg = error.message; try { const j = await error.context?.json?.(); if (j?.error) msg = j.error; } catch { /* generic */ } throw new Error(msg); }
-      const job = await followJob(data.id);
-      if (job.status === 'error') throw new Error(job.error || 'הסנכרון נכשל');
-      const at = new Date(job.finished_at || Date.now()).getTime();
-      setPrioSync(s => ({ ...s, log:[...s.log, 'טוען את הנתונים החדשים…'], at }));
-      onSyncDone?.(at);
-      await flushAll();
-      window.location.reload();
-    } catch (err) {
-      setPrioSync(s => ({ ...s, busy:false, log:[...(s.log||[]), `הסנכרון נכשל: ${err.message || err}`], errors:{ all: err.message || String(err) } }));
-    }
-  };
-  // A job that is already running (nightly, or started on another computer) — show it.
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        const { data: last } = await supabase.from('sync_jobs').select('status,finished_at,error').in('status', ['done','error']).order('id', { ascending:false }).limit(1);
-        if (!cancelled && last?.length) setLastSyncJob(last[0]);
-      } catch { /* status line only */ }
-      try {
-        const { data } = await supabase.from('sync_jobs').select('id,status').in('status', ['queued','running']).order('id', { ascending:false }).limit(1);
-        if (cancelled || !data?.length) return;
-        const job = await followJob(data[0].id);
-        if (!cancelled && job.status === 'done') { await flushAll(); window.location.reload(); }
-      } catch { /* not signed in / offline — nothing to show */ }
-    })();
+    supabase.from('sync_jobs').select('status,finished_at,error').in('status', ['done', 'error']).order('id', { ascending: false }).limit(1)
+      .then(({ data }) => { if (!cancelled && data?.length) setLastSyncJob(data[0]); }, () => { /* status line only */ });
     return () => { cancelled = true; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // A sync asked for from another tab (sales / customers): open the files panel so the progress is visible, and run it.
-  useEffect(() => {
-    if (!syncRequest || prioSync.busy) return;
-    onSyncRequestHandled?.();
-    setSettingsOpen(true);
-    syncFromPriority(false);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [syncRequest]);
 
   // Weekly summary email: preview it, or send it now (it also goes out by itself every Sunday 07:00).
   const [digestMsg, setDigestMsg] = useState('');
@@ -4470,31 +4408,18 @@ const renderProductRow = (p) => {
   const renderPriorityCard = () => {
     const muted = isDarkMode?'text-slate-400':'text-slate-500';
     const strong = isDarkMode?'text-slate-100':'text-slate-800';
-    const hasErr = Object.keys(prioSync.errors||{}).length > 0;
     return (
       <div className={`rounded-xl border p-4 space-y-3 ${isDarkMode?'bg-blue-500/5 border-blue-500/30':'bg-blue-50/60 border-blue-200'}`}>
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex-1 min-w-[220px]">
             <p className={`font-bold text-sm ${strong}`}>סנכרון ישיר מ-Priority</p>
-            <p className={`text-xs mt-0.5 ${muted}`}>מושך פריטים, יתרות מלאי, הזמנות רכש, לקוחות, חשבוניות מכירה וחשבוניות ספק — במקום להעלות קבצים. הסנכרון רץ בשרת, וגם לבד כל ערב ב-22:00. רק חשבוניות סופיות נספרות (בלי טיוטות ובלי מבוטלות). קריאה בלבד, שום דבר לא משתנה ב-Priority. דוח המשלוחים מהמשלח נקלט אוטומטית מהמייל (אפשר גם להעלות אותו ידנית).</p>
+            <p className={`text-xs mt-0.5 ${muted}`}>פריטים, מלאי, הזמנות רכש, לקוחות, חשבוניות מכירה וספק — נמשכים מ-Priority בשרת (קריאה בלבד), לבד כל לילה. הכל — סנכרון עכשיו או של חלק אחד, מצב, מכסת השורות וההיסטוריה — במרכז הסנכרונים.</p>
             {prioSync.at && <p className={`text-xs mt-1 ${muted}`}>סנכרון אחרון: {new Date(prioSync.at).toLocaleString('he-IL', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' })}</p>}
           </div>
-          <button type="button" onClick={()=>syncFromPriority(false)} disabled={prioSync.busy}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 ${prioSync.busy?'opacity-60 cursor-wait':''}`}>
-            {prioSync.busy ? <Loader2 className="w-4 h-4 animate-spin"/> : <Activity className="w-4 h-4"/>}
-            {prioSync.busy ? 'מסנכרן…' : 'סנכרן עכשיו'}
+          <button type="button" onClick={()=>onOpenSyncCenter?.()}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700">
+            <Activity className="w-4 h-4"/> מרכז הסנכרונים
           </button>
-          <button type="button" onClick={()=>{ if (window.confirm(`סנכרון מלא מושך מחדש ${syncMonths} חודשי חשבוניות ולוקח כמה דקות. להמשיך?`)) syncFromPriority(true); }} disabled={prioSync.busy} className={`text-xs font-semibold underline ${muted}`}>סנכרון מלא</button>
-        </div>
-        <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs ${muted}`}>
-          <label htmlFor="sync-months" className="font-semibold">כמה זמן אחורה למשוך מ-Priority:</label>
-          <select id="sync-months" value={syncMonths} onChange={e=>setSyncMonths(Number(e.target.value))} disabled={prioSync.busy}
-            className={`px-2 py-1 rounded-lg border text-xs font-semibold ${isDarkMode?'bg-slate-900 border-slate-700 text-slate-200':'bg-white border-slate-300 text-slate-700'}`}>
-            {[24,36,48,60].map(m => <option key={m} value={m}>{m} חודשים{m===24?' (ברירת מחדל)':''}</option>)}
-          </select>
-          {syncMonths > syncMonthsDone
-            ? <span className={isDarkMode?'text-amber-300':'text-amber-700'}>הסנכרון הבא ימשוך את כל {syncMonths} החודשים — לוקח כמה דקות יותר, פעם אחת</span>
-            : <span>"סנכרן עכשיו" מעדכן רק מה שהשתנה (45 הימים האחרונים) · "סנכרון מלא" מושך הכל מחדש</span>}
         </div>
         <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs ${muted}`}>
           <span>סיכום שבועי במייל — כל יום ראשון ב-07:00:</span>
@@ -4513,16 +4438,6 @@ const renderProductRow = (p) => {
           {alertsOn && <button type="button" onClick={checkAlertsNow} className={`font-semibold underline ${isDarkMode?'text-blue-300':'text-blue-700'}`}>שלח תזכורת עכשיו</button>}
           {alertsMsg && <span role="status">{alertsMsg}</span>}
         </div>
-        {prioSync.busy && prioSync.progress && (
-          <div className={`h-2 rounded-full overflow-hidden ${isDarkMode?'bg-slate-700':'bg-blue-100'}`} role="progressbar" aria-valuemin={0} aria-valuemax={prioSync.progress.total} aria-valuenow={prioSync.progress.done}>
-            <div className="h-full bg-blue-600 transition-all" style={{ width: `${Math.round(prioSync.progress.done / prioSync.progress.total * 100)}%` }}/>
-          </div>
-        )}
-        {prioSync.log.length > 0 && (
-          <ul role="status" aria-live="polite" className={`text-xs space-y-0.5 ${hasErr?(isDarkMode?'text-amber-200':'text-amber-800'):muted}`}>
-            {prioSync.log.map((t,i) => <li key={i}>• {t}</li>)}
-          </ul>
-        )}
       </div>
     );
   };
@@ -6047,7 +5962,7 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
           })()}
           <div className="flex-1"/>
           {lastSyncJob?.status==='error' && !prioSync.busy && (
-            <button type="button" onClick={()=>setSettingsOpen(true)} title={lastSyncJob.error||''} className={`text-xs font-semibold px-2 py-1 rounded ${procChipCls('now', isDarkMode)}`}>הסנכרון האחרון נכשל</button>
+            <button type="button" onClick={()=>onOpenSyncCenter?.()} title={lastSyncJob.error||''} className={`text-xs font-semibold px-2 py-1 rounded ${procChipCls('now', isDarkMode)}`}>הסנכרון האחרון נכשל</button>
           )}
           {completeness.total>0 && completeness.withCost<completeness.total && (
             <button type="button" onClick={()=>setSettingsOpen(true)} className={`text-xs font-semibold px-2 py-1 rounded ${procChipCls('watch', isDarkMode)}`}>{completeness.total-completeness.withCost} מוצרים בלי מחיר קניה</button>
@@ -7546,9 +7461,11 @@ const App = ({ access = { full: true, areas: [] } }) => {
   const activeSalesLines = useMemo(() => inactiveSetApp.size ? procSalesLines.filter(l => !inactiveSetApp.has(l.k)) : procSalesLines, [procSalesLines, inactiveSetApp]);
   const stoppedPairs = useMemo(() => stoppedBuying(activeSalesLines), [activeSalesLines]);
   const duePairs = useMemo(() => dueToReorder(activeSalesLines), [activeSalesLines]);
-  const [syncRequest, setSyncRequest] = useState(null);
   const [lastSyncAt, setLastSyncAt] = useState(() => { try { return Number(localStorage.getItem('prioritySyncAt')) || null; } catch { return null; } });
-  const requestPrioritySync = () => { setSyncRequest({ ts: Date.now() }); setActiveTab('procurement'); };
+  // every Priority sync lives in the sync center (SyncCenter.jsx): the sidebar button opens it
+  const [syncCenterOpen, setSyncCenterOpen] = useState(false);
+  const prioritySync = usePrioritySync({ enabled: full, onDone: setLastSyncAt });
+  const requestPrioritySync = () => { setSyncCenterOpen(true); setIsMobileMenuOpen(false); };
   useEffect(() => { idbGet('priorityCustomers').then(v => { if (v && typeof v === 'object') setPriorityCustomers(v); }).catch(() => {}); }, []);
   // Customer data — two independent, optional files (see parseCustomerMonthlyFile/
   // parseCustomerProductFile): one gives the time dimension, the other the product mix.
@@ -8312,7 +8229,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
     let detail = { products: [], orders: [], shipments: [] };
     try { detail = buildDigest({ app, sets: { ...sets, procSalesLines } }, { withDetail: true }).detail || detail; } catch (e) { console.error('ai data', e); }
     const D = { sales: procSalesLines, purchases: applyCardNames(sets.procPurchaseLines || [], app.procurementNames || {}, sets.procItemsExtra || {}),
-      products: detail.products, orders: detail.orders, shipments: detail.shipments, today: new Date().toISOString().slice(0, 10), fetchPrices: (sku) => fetchItemPrices(sku) };
+      products: detail.products, orders: detail.orders, shipments: detail.shipments, today: new Date().toISOString().slice(0, 10), fetchPrices: (sku) => fetchItemPrices(sku, { source: 'ai' }) };
     aiDataRef.current = { D, lines: procSalesLines, at: Date.now() };
     return D;
   }, [procSalesLines]);
@@ -8879,11 +8796,12 @@ const App = ({ access = { full: true, areas: [] } }) => {
           ))}
         </nav>
         <div className={`p-3 border-t border-white/10 space-y-2`}>
-          <button type="button" onClick={requestPrioritySync} title="מושך מכירות, לקוחות, מלאי, הזמנות רכש וחשבוניות ספק מ-Priority"
+          {full && <button type="button" onClick={requestPrioritySync} title="מרכז הסנכרונים — סנכרון מ-Priority, מצב, מכסת שורות והיסטוריה"
             className={`w-full flex items-center gap-3 p-2.5 rounded-xl transition-colors group hover:bg-white/10 ${isSidebarCollapsed?'justify-center':''}`}>
-            <Activity className="w-5 h-5 text-emerald-400 shrink-0 group-hover:text-emerald-300"/>
-            {!isSidebarCollapsed && <span className="text-sm font-medium text-slate-300 group-hover:text-white text-right">סנכרן מ-Priority{lastSyncAt && <span className="block text-[11px] text-slate-500">לאחרונה {new Date(lastSyncAt).toLocaleString('he-IL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}</span>}</span>}
-          </button>
+            {prioritySync.busy ? <Loader2 className="w-5 h-5 text-blue-400 shrink-0 animate-spin"/> : prioritySync.problem ? <AlertTriangle className="w-5 h-5 text-red-400 shrink-0"/> : <Activity className="w-5 h-5 text-emerald-400 shrink-0 group-hover:text-emerald-300"/>}
+            {!isSidebarCollapsed && <span className="text-sm font-medium text-slate-300 group-hover:text-white text-right">סנכרן מ-Priority
+              <span className={`block text-[11px] ${prioritySync.problem && !prioritySync.busy ? 'text-red-400' : 'text-slate-500'}`}>{prioritySync.busy ? 'מסנכרן…' : prioritySync.problem ? 'יש תקלה — לפרטים' : (prioritySync.lastOk || lastSyncAt) ? `לאחרונה ${new Date(prioritySync.lastOk || lastSyncAt).toLocaleString('he-IL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}` : ''}</span></span>}
+          </button>}
           {storageWarning && !isSidebarCollapsed && <div className="text-xs text-red-400 bg-red-400/10 px-3 py-2 rounded-lg flex items-center gap-2"><AlertTriangle className="w-3 h-3 shrink-0"/>אחסון מלא</div>}
           {!isSidebarCollapsed && typeof __BUILD_TIME__ !== 'undefined' && <p className="px-2.5 text-[10px] text-slate-600" title="אם התאריך כאן ישן — רענן את הדף (Ctrl+Shift+R)">גרסה {new Date(__BUILD_TIME__).toLocaleString('he-IL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}</p>}
         </div>
@@ -9038,6 +8956,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
             </button>
           </div>
         </header>
+        {full && <SyncBanner sync={prioritySync} isDarkMode={isDarkMode} onOpen={requestPrioritySync}/>}
 
         {/* Content */}
         <main className="relative flex-1 overflow-y-auto p-3 sm:p-6 space-y-4 sm:space-y-6 scroll-smooth max-md:pb-24">
@@ -9081,7 +9000,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
           {/* Procurement Planning */}
           {(activeTab==='procurement' || procMounted) && (
             <div style={activeTab==='procurement' ? undefined : { display:'none' }}>
-            <ProcurementPageMemo onOpenWarehouses={openWarehouses} sharedSalesLines={procSalesLinesRaw} cardRequest={cardReq} isVisible={activeTab==='procurement'} onShowPage={()=>setActiveTab('procurement')} requestedView={procView} onRequestedViewHandled={()=>setProcView(null)} syncRequest={syncRequest} onSyncRequestHandled={()=>setSyncRequest(null)} onSyncDone={(at)=>{ setLastSyncAt(at); reloadItemsExtra(); }} onSalesLinesChange={setProcSalesLines} onCustomersChange={setPriorityCustomers} salesData={salesFileData} suppliersData={suppliersData} onOpenSupplierAnalytics={()=>setActiveTab('suppliers')} isDarkMode={isDarkMode} apiKey={apiKey} costMap={costMap} setCostMap={setCostMap} currencyMap={currencyMap} setCurrencyMap={setCurrencyMap} exchangeRates={exchangeRates} jumpTo={procurementJumpTo} onJumpToSales={jumpToSales} excludeCurrentMonth={excludeCurrentMonth} otherSources={otherSources} />
+            <ProcurementPageMemo onOpenWarehouses={openWarehouses} sharedSalesLines={procSalesLinesRaw} cardRequest={cardReq} isVisible={activeTab==='procurement'} onShowPage={()=>setActiveTab('procurement')} requestedView={procView} onRequestedViewHandled={()=>setProcView(null)} onOpenSyncCenter={requestPrioritySync} onSalesLinesChange={setProcSalesLines} onCustomersChange={setPriorityCustomers} salesData={salesFileData} suppliersData={suppliersData} onOpenSupplierAnalytics={()=>setActiveTab('suppliers')} isDarkMode={isDarkMode} apiKey={apiKey} costMap={costMap} setCostMap={setCostMap} currencyMap={currencyMap} setCurrencyMap={setCurrencyMap} exchangeRates={exchangeRates} jumpTo={procurementJumpTo} onJumpToSales={jumpToSales} excludeCurrentMonth={excludeCurrentMonth} otherSources={otherSources} />
             </div>
           )}
 

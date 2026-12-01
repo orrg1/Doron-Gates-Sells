@@ -13,6 +13,11 @@
 //   { action: 'describe', form }   → field + subform names of a form
 //   { action: 'describe', forms:[] } → the same for several forms, one $metadata download
 //   { action: 'ping' }             → checks the token works
+//   query extras: source ('itemcard' | 'ai' | …) for the usage counter; cacheHours → the same
+//   question within that many hours is answered from the shared cache (no rows read from Priority).
+//
+// Priority's monthly API quota counts the ROWS it returns (sub-form rows too), so every answer
+// is counted in public.priority_usage, and when the quota ran out nothing is sent to Priority.
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
 
 const DEFAULT_ROOT = 'https://p.priority-connect.online/odata/Priority/tabA974E.ini/gate';
@@ -82,6 +87,28 @@ function describeFromMetadata(xml: string, form: string) {
   return { fields: top.fields, subforms };
 }
 
+
+// rows Priority counts for a page: the rows + their expanded sub-form rows
+const rowsOf = (page: any[]) => page.reduce((n, r) => n + 1 + Object.values(r || {}).reduce((m: number, v: any) => m + (Array.isArray(v) ? v.length : 0), 0), 0);
+const QUOTA_ERR = /limit exceeded|transactions limit/i;
+const quotaMsg = 'נגמרה מכסת שורות הקריאה החודשית בפריוריטי — הנתונים יחזרו בתחילת החודש (או אחרי הגדלת המכסה)';
+async function readStateKey(admin: any, key: string) {
+  const { data } = await admin.from('app_state').select('value').eq('key', key).maybeSingle();
+  try { return data ? JSON.parse(data.value) : null; } catch { return null; }
+}
+const firstOfNextMonth = () => {
+  const d = new Date(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date()) + 'T00:00:00Z');
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+};
+async function markQuotaBlocked(admin: any, msg: string) {
+  const value = JSON.stringify({ at: new Date().toISOString(), until: firstOfNextMonth(), msg: String(msg).slice(0, 200), by: 'proxy' });
+  await admin.from('app_state').upsert({ key: 'priorityQuotaBlocked', value, updated_at: new Date().toISOString(), updated_by: 'Priority (סנכרון שרת)' });
+}
+async function sha(text: string) {
+  const b = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  return [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405);
@@ -139,22 +166,44 @@ Deno.serve(async (req) => {
   }
   const maxRows = Math.min(Math.max(1, Number(body.maxRows) || HARD_MAX), HARD_MAX);
   const startSkip = Math.max(0, Number(body.skip) || 0);
+  const source = String(body.source || 'site').replace(/[^\w-]/g, '').slice(0, 20) || 'site';
+  const cacheHours = Math.min(Math.max(0, Number(body.cacheHours) || 0), 24 * 14);
+  const cacheKey = 'q:' + await sha(JSON.stringify({ form, opts, maxRows, startSkip }));
+  if (cacheHours) {
+    const { data: hit } = await admin.from('priority_cache').select('at,value').eq('key', cacheKey).maybeSingle();
+    if (hit && Date.now() - new Date(hit.at).getTime() < cacheHours * 3600_000) return json({ ...hit.value, cachedAt: hit.at });
+  }
+  // the monthly quota ran out → don't ask Priority (the answer would be an error anyway, and it may count)
+  const blocked = await readStateKey(admin, 'priorityQuotaBlocked');
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());
+  if (blocked?.until && blocked.until > today && !body.force) return json({ error: quotaMsg, quota: true }, 429);
   const started = Date.now();
 
   const rows: any[] = [];
+  let counted = 0, calls = 0;
   let skip = startSkip;
   let nextSkip: number | null = null;
   while (rows.length < maxRows) {
     const top = Math.min(PAGE, maxRows - rows.length);
     const qs = new URLSearchParams({ ...opts, $top: String(top), $skip: String(skip) });
     const r = await priorityGet(`${form}?${qs.toString().replace(/\+/g, '%20')}`);
-    if (!r.ok) return json({ error: priorityError(r), status: r.status, form, fetched: rows.length }, 502);
+    calls++;
+    if (!r.ok) {
+      const err = priorityError(r);
+      await admin.rpc('add_priority_usage', { p_source: source, p_part: form, p_rows: counted, p_calls: calls });
+      if (QUOTA_ERR.test(err)) { await markQuotaBlocked(admin, err); return json({ error: quotaMsg, quota: true }, 429); }
+      return json({ error: err, status: r.status, form, fetched: rows.length }, 502);
+    }
     const page = Array.isArray(r.data?.value) ? r.data.value : [];
+    counted += rowsOf(page);
     rows.push(...page);
     skip += page.length;
     if (page.length < top) break;
     // Running out of time: hand back what we have and where to continue.
     if (Date.now() - started > TIME_BUDGET_MS) { nextSkip = skip; break; }
   }
-  return json({ form, count: rows.length, value: rows, nextSkip });
+  await admin.rpc('add_priority_usage', { p_source: source, p_part: form, p_rows: counted, p_calls: calls });
+  const out = { form, count: rows.length, value: rows, nextSkip, rowsRead: counted };
+  if (cacheHours) await admin.from('priority_cache').upsert({ key: cacheKey, at: new Date().toISOString(), value: out });
+  return json(out);
 });

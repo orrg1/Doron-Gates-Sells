@@ -7,9 +7,12 @@
 // into the same stored data the website reads (app_state + datasets).
 //
 // Who calls it:
-//   • the website (signed-in, allowed user): { action:'start', kind:'incremental'|'full' } and { action:'tick' }
+//   • the website (signed-in, allowed user, the sync center): { action:'start', parts:{…}, label, force? } and { action:'tick' }
+//     parts = { stock, items, customers, newCustomers:days, poOpen, sales:days|'full', purch:days|'full' } (core SYNC_PARTS);
+//     { action:'quota-clear' } — the person added quota in Priority: let the syncs run again this month.
 //   • pg_cron with the shared secret: { action:'tick' } every minute while a job is open,
-//     { action:'nightly' } at 19:00 and 20:00 UTC — it only starts a job when it is 22:00 in Israel,
+//     { action:'nightly' } at 19:00 and 20:00 UTC — it only starts a job when it is 22:00 in Israel:
+//     a light sync every night (NIGHTLY_PARTS), the weekly one on Saturday night (WEEKLY_PARTS),
 //     { action:'weekly' } Sundays at 04:00 and 05:00 UTC — sends the summary email when it is 07:00 in Israel.
 //   • the website: { action:'digest', send?:true } — preview the weekly email (or send it now).
 //   • the website: { action:'alerts' } — check for new alerts now (a finished sync checks them in one extra tick).
@@ -20,8 +23,12 @@
 //     — the forwarder's daily Excel, straight from the email, so nobody has to upload it;
 //     and { action:'shipments-ping', found, files, version } after every check — so a script that stopped running is noticed.
 // Priority is only ever read (GET).
+//
+// Priority's monthly API quota counts the ROWS it returns. Every step counts its rows (public.priority_usage,
+// shown in the sync center); a "limit exceeded" answer stops the job at once (no retries) and pauses the
+// syncs until the 1st; a failed / missing sync, and 80% of the quota, are emailed once.
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
-import { SYNC_FORMS, syncMonthsOf, describeFromMetadata, planSteps, runStep, finalizeSync, MissingFieldError, OVERLAP_DAYS, buildDigest, renderDigestHtml, pickAlerts, renderAlertsHtml, pickMorningAlerts, renderMorningHtml, parseShipments, mergeShipmentFile } from 'https://raw.githubusercontent.com/orrg1/Doron-Gates-Sells/49b03a7a757761a68b6e9c6d46f9efc16f3affe9/supabase/functions/priority-sync/core.js'; // pinned commit of the shared core (scripts/copy-core.sh)
+import { SYNC_FORMS, syncMonthsOf, describeFromMetadata, planParts, partOfStep, NIGHTLY_PARTS, WEEKLY_PARTS, runStep, finalizeSync, MissingFieldError, OVERLAP_DAYS, buildDigest, renderDigestHtml, pickAlerts, renderAlertsHtml, pickMorningAlerts, renderMorningHtml, parseShipments, mergeShipmentFile } from 'https://raw.githubusercontent.com/orrg1/Doron-Gates-Sells/49b03a7a757761a68b6e9c6d46f9efc16f3affe9/supabase/functions/priority-sync/core.js'; // pinned commit of the shared core (scripts/copy-core.sh)
 
 const ROOT = (Deno.env.get('PRIORITY_ROOT') || 'https://p.priority-connect.online/odata/Priority/tabA974E.ini/gate').replace(/\/+$/, '');
 const PAT = Deno.env.get('PRIORITY_PAT') || '';
@@ -51,18 +58,38 @@ async function priorityGet(path: string) {
   if (!res.ok) throw new Error(data?.error?.message || data?.FORM?.InterfaceErrors?.text || text.slice(0, 300) || `HTTP ${res.status}`);
   return { data, text };
 }
-async function query(form: string, opts: Record<string, string>) {
+// ctr (optional) collects the rows Priority returned — what its quota counts (sub-form rows included)
+const rowsOf = (page: any[]) => page.reduce((n, r) => n + 1 + Object.values(r || {}).reduce((m: number, v: any) => m + (Array.isArray(v) ? v.length : 0), 0), 0);
+async function query(form: string, opts: Record<string, string>, ctr?: { rows: number; calls: number }) {
   const params: Record<string, string> = {};
   for (const k of ['select', 'filter', 'expand', 'orderby']) if (opts[k]) params['$' + k] = opts[k];
   const out: any[] = []; let skip = 0;
   for (let guard = 0; guard < 400; guard++) {
     const qs = new URLSearchParams({ ...params, $top: '500', $skip: String(skip) });
+    if (ctr) ctr.calls++;
     const r = await priorityGet(`${form}?${qs.toString().replace(/\+/g, '%20')}`);
     const page = Array.isArray(r.data?.value) ? r.data.value : [];
+    if (ctr) ctr.rows += rowsOf(page);
     out.push(...page); skip += page.length;
     if (page.length < 500) break;
   }
   return out;
+}
+const QUOTA_ERR = /limit exceeded|transactions limit/i;
+const AUTH_ERR = /\b401\b|unauthori[sz]ed|authentication failed/i;
+const israelDay = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(d);
+const firstOfNextMonth = () => { const d = new Date(israelDay() + 'T00:00:00Z'); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString().slice(0, 10); };
+async function addUsage(source: string, part: string, rows: number, calls: number) {
+  if (!rows && !calls) return;
+  await sb.rpc('add_priority_usage', { p_source: source, p_part: part, p_rows: rows, p_calls: calls });
+}
+async function monthUsage() { const { data } = await sb.rpc('priority_usage_month'); return Number(data) || 0; }
+async function quotaInfo() {
+  const st = await readState(['priorityQuota', 'priorityQuotaBlocked']);
+  const limit = Number(st.priorityQuota?.limit) || 1_000_000, warnPct = Number(st.priorityQuota?.warnPct) || 80;
+  const blocked = st.priorityQuotaBlocked?.until && st.priorityQuotaBlocked.until > israelDay() ? st.priorityQuotaBlocked : null;
+  const used = await monthUsage();
+  return { limit, warnPct, used, pct: used / limit * 100, blocked };
 }
 
 // ── stored state (same format the website writes) ──
@@ -138,29 +165,126 @@ async function saveJob(job: any, extra: Record<string, unknown> = {}) {
   if (error) throw error;
 }
 
-async function createJob(kind: 'incremental' | 'full', trigger: string, by: string, wantMonths?: number) {
+// what each trigger reads (core SYNC_PARTS); `parts` from the sync center override it
+const LEGACY: Record<string, Record<string, unknown>> = {
+  incremental: { items: true, customers: true, poOpen: true, sales: OVERLAP_DAYS, purch: OVERLAP_DAYS },
+  full: { items: true, customers: true, poOpen: true, sales: 'full', purch: 'full' },
+};
+const WEEKLY_LABEL = 'סנכרון שבועי';
+const PART_KEYS = ['stock', 'items', 'customers', 'newCustomers', 'poOpen', 'sales', 'purch'];
+const cleanParts = (p: any) => {
+  const out: Record<string, unknown> = {};
+  for (const k of PART_KEYS) {
+    const v = p?.[k]; if (!v) continue;
+    if (k === 'sales' || k === 'purch' || k === 'newCustomers') out[k] = v === 'full' ? 'full' : Math.min(Math.max(1, Math.round(Number(v)) || 3), 400);
+    else out[k] = true;
+  }
+  return out;
+};
+const HEAVY = (p: Record<string, unknown>) => !!(p.items || p.customers || p.sales === 'full' || p.purch === 'full' || Number(p.sales) > 60 || Number(p.purch) > 60);
+
+async function createJob({ parts, label, trigger, by, months: wantMonths }: { parts: Record<string, unknown>; label: string; trigger: string; by: string; months?: number }) {
   const { data: open } = await sb.from('sync_jobs').select('*').in('status', ['queued', 'running']).order('id').limit(1);
   if (open && open.length) return { job: open[0], existing: true };
-  // what to pull: incremental re-reads the last OVERLAP_DAYS; a slot with no data yet is pulled in full
   const st = await readState(['prioritySyncThrough', 'procPoDues', 'prioritySyncMonths', 'prioritySyncMonthsDone']);
-  // how far back: the person's choice (24–60 months). Asking for more history than is stored → pull it all once.
+  // how far back: the person's choice (24–60 months). More history than is stored → those invoices are read in full once.
   const months = syncMonthsOf(wantMonths ?? st.prioritySyncMonths);
-  if (months > syncMonthsOf(st.prioritySyncMonthsDone)) kind = 'full';
+  parts = { ...parts };
+  if (months > syncMonthsOf(st.prioritySyncMonthsDone)) { if (parts.sales) parts.sales = 'full'; if (parts.purch) parts.purch = 'full'; }
   const { data: sets } = await sb.from('datasets').select('key,rows').in('key', ['procSalesLines', 'procPurchaseLines', 'procPoMeta']);
-  const has = (k: string) => (sets || []).some((s: any) => s.key === k && (s.rows ?? 1) > 0);
-  const through = st.prioritySyncThrough || {};
-  const sinceFor = (slot: string, key: string) => {
-    if (kind === 'full' || !has(key) || !through[slot]) return null;
-    const d = new Date(through[slot] + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - OVERLAP_DAYS);
-    return d.toISOString().slice(0, 10);
-  };
-  const since = { salesLines: sinceFor('salesLines', 'procSalesLines'), purchaseLines: sinceFor('purchaseLines', 'procPurchaseLines') };
-  const { steps, sSince, pSince } = planSteps({ months, since, poFull: kind === 'full' || !st.procPoDues || !(sets || []).some((x: any) => x.key === 'procPoMeta') });
-  const job: any = { kind, trigger, requested_by: by, steps: steps.map((s: any) => ({ ...s, done: false, attempts: 0 })), plan: { since, sSince, pSince, months }, log: [] };
-  addLog(job, since.salesLines ? `סנכרון מהיר — חשבוניות מ-${since.salesLines} ואילך (${steps.length} חלקים)` : `סנכרון מלא — ${sSince} עד היום (${steps.length} חלקים)`);
+  const has: Record<string, boolean> = {};
+  (sets || []).forEach((x: any) => { has[x.key] = (x.rows ?? 1) > 0; });
+  const poFull = !!parts.purch && (!st.procPoDues || !has.procPoMeta);
+  const { steps, since, sSince, pSince, gaps } = planParts({ parts, through: st.prioritySyncThrough || {}, has, months, poFull });
+  if (!steps.length) throw new Error('לא נבחר מה לסנכרן');
+  const full = (parts.sales && !since.salesLines) || (parts.purch && !since.purchaseLines);
+  const job: any = { kind: full ? 'full' : 'incremental', trigger, requested_by: by, steps: steps.map((x: any) => ({ ...x, done: false, attempts: 0 })),
+    plan: { since, sSince, pSince, months, parts, label, weekly: label === WEEKLY_LABEL }, log: [] };
+  const sl = parts.sales ? (since.salesLines ? ` · חשבוניות מ-${since.salesLines}` : ` · חשבוניות מ-${sSince} (מלא)`) : '';
+  addLog(job, `${label} — ${steps.length} חלקים${sl}`);
+  if (gaps.salesLines || gaps.purchaseLines) addLog(job, `משלים ימים שלא סונכרנו — מ-${gaps.salesLines || gaps.purchaseLines}`);
   const { data, error } = await sb.from('sync_jobs').insert(job).select('*').single();
   if (error) throw error;
   return { job: data, existing: false };
+}
+
+// per part: when it last came in fully and how many rows it read (the sync center shows both)
+async function updateStatus(job: any) {
+  const st = (await readState(['prioritySyncStatus'])).prioritySyncStatus || {};
+  const parts = { ...(st.parts || {}) };
+  const by: Record<string, { ok: boolean; rows: number; failed: string }> = {};
+  for (const x of job.steps) {
+    const p = x.id === 'customers-new' ? 'newCustomers' : partOfStep(x.id);
+    const cur = by[p] ||= { ok: true, rows: 0, failed: '' };
+    cur.rows += x.rows || 0;
+    if (!x.done) { cur.ok = false; cur.failed = cur.failed || x.failed || x.lastError || 'לא הושלם'; }
+  }
+  const now = new Date().toISOString();
+  const pp = job.plan?.parts || {};
+  const windowOf = (p: string) => p === 'sales' ? pp.sales : p === 'purch' ? pp.purch : p === 'newCustomers' ? pp.newCustomers : null;
+  for (const [p, v] of Object.entries(by)) {
+    parts[p] = { ...(parts[p] || {}), lastTry: now, lastRows: v.rows, ...(v.ok ? { at: now, rows: v.rows, window: windowOf(p) ?? null, error: null } : { error: v.failed }) };
+    if (p === 'items' && v.ok) parts.stock = { ...(parts.stock || {}), at: now, error: null, viaItems: true };
+  }
+  const failedSteps = job.steps.filter((x: any) => !x.done);
+  const rows = job.steps.reduce((n: number, x: any) => n + (x.rows || 0), 0);
+  const out = { ...st, parts, lastJob: { id: job.id, at: now, label: job.plan?.label || '', ok: !failedSteps.length, failed: failedSteps.length, rows, trigger: job.trigger },
+    ...(failedSteps.length ? {} : { lastOk: now }) };
+  await writeState({ prioritySyncStatus: out });
+  return out;
+}
+
+// ── problems are emailed: once when they start, once when they are fixed ──
+const reasonOf = (msg: string) => QUOTA_ERR.test(msg) ? { kind: 'quota', text: 'נגמרה מכסת שורות הקריאה החודשית בפריוריטי.' }
+  : AUTH_ERR.test(msg) ? { kind: 'auth', text: 'פריוריטי לא מקבל את הטוקן של האתר (ייתכן שפג תוקפו או שבוטל).' }
+  : { kind: 'error', text: `שגיאה מפריוריטי: ${msg}` };
+const heTime = (iso: string) => new Date(iso).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+async function syncProblemMail(subject: string, body: string) {
+  const st = await readState(['alertsEnabled']);
+  if (st.alertsEnabled === false) return null;
+  const html = `<div dir="rtl" style="font-family:Arial,sans-serif;font-size:14px;line-height:1.7">${body}<br><br><a href="${SITE_URL}">פתח את האתר ← "סנכרן מ-Priority" (מרכז הסנכרונים)</a></div>`;
+  return await sendMail(subject, html).catch(() => null);
+}
+async function checkSyncHealth(job: any) {
+  const cur = (await readState(['prioritySyncAlert'])).prioritySyncAlert || { open: false };
+  const failed = job.steps.filter((x: any) => !x.done);
+  if (failed.length) {
+    const r = reasonOf(String(failed[0].failed || failed[0].lastError || ''));
+    if (cur.open && cur.kind === r.kind) return; // already told
+    let extra = `${failed.length} מתוך ${job.steps.length} חלקים נכשלו. מה שהצליח נשמר; מה שנכשל יושלם אוטומטית בסנכרון הבא שיצליח.`;
+    if (r.kind === 'quota') {
+      const q = await quotaInfo();
+      extra = `לפי המונה באתר נקראו החודש ${q.used.toLocaleString()} שורות מתוך ${q.limit.toLocaleString()} (המונה סופר רק את מה שהאתר קורא — משתמשי API אחרים צורכים מאותה מכסה). הסנכרונים מושהים עד ${q.blocked?.until || 'תחילת החודש'}; אם הגדלתם את המכסה — "המשך סנכרונים" במרכז הסנכרונים.`;
+    }
+    await syncProblemMail('תקלה בסנכרון מ-Priority — הנתונים לא עודכנו', `<b>${r.text}</b><br>${extra}`);
+    await writeState({ prioritySyncAlert: { open: true, kind: r.kind, text: r.text, since: cur.open ? cur.since : new Date().toISOString(), sentAt: new Date().toISOString() } });
+  } else if (cur.open) {
+    await syncProblemMail('הסנכרון מ-Priority חזר לעבוד', `הסנכרון האחרון (${job.plan?.label || ''}) הצליח — הנתונים מעודכנים. התקלה התחילה ב-${heTime(cur.since)}.`);
+    await writeState({ prioritySyncAlert: { open: false, closedAt: new Date().toISOString(), last: { kind: cur.kind, text: cur.text, since: cur.since } } });
+  }
+}
+// no good sync for 26 hours (the nightly job did not run / did not finish) — checked every morning
+async function checkStale() {
+  const st = await readState(['prioritySyncStatus', 'prioritySyncAlert']);
+  const lastOk = st.prioritySyncStatus?.lastOk;
+  if (!lastOk || Date.now() - Date.parse(lastOk) < 26 * 3600_000) return null;
+  if (st.prioritySyncAlert?.open) return null;
+  const hrs = Math.round((Date.now() - Date.parse(lastOk)) / 3600_000);
+  const q = await quotaInfo();
+  const why = q.blocked ? 'הסנכרונים מושהים כי נגמרה מכסת השורות החודשית בפריוריטי.' : 'הסנכרון הלילי לא רץ או לא הסתיים.';
+  await syncProblemMail(`הנתונים מ-Priority לא עודכנו ${hrs} שעות`, `<b>${why}</b><br>הסנכרון התקין האחרון: ${heTime(lastOk)}.`);
+  await writeState({ prioritySyncAlert: { open: true, kind: q.blocked ? 'quota' : 'stale', text: why, since: lastOk, sentAt: new Date().toISOString() } });
+  return { stale: hrs };
+}
+// 80% of the month's quota: one email a month
+async function checkQuotaWarn() {
+  const q = await quotaInfo();
+  if (q.pct < q.warnPct) return;
+  const month = israelDay().slice(0, 7);
+  if ((await readState(['priorityQuotaWarned'])).priorityQuotaWarned === month) return;
+  await syncProblemMail(`נוצלו ${Math.round(q.pct)}% ממכסת השורות בפריוריטי החודש`,
+    `נקראו החודש ${q.used.toLocaleString()} שורות מתוך ${q.limit.toLocaleString()}. מעל 95% האתר יבקש אישור לפני סנכרונים כבדים (סנכרון מלא, כרטיסי פריטים, לקוחות); הסנכרון הלילי ממשיך.`);
+  await writeState({ priorityQuotaWarned: month });
 }
 
 async function tick() {
@@ -170,48 +294,73 @@ async function tick() {
   const job: any = claimed && claimed[0];
   if (!job) return { idle: true };
   try {
-    // Last step of a job, in its own run: the alerts check (the digest needs a fresh CPU budget — the merge
-    // run already used much of it). The job stays 'running' for this one extra tick.
+    // Last step of a job, in its own run: status, health mail and the alerts check (the digest needs a fresh CPU
+    // budget — the merge run already used much of it). The job stays 'running' for this one extra tick.
     if (job.plan?.merged) {
       // counted BEFORE the check: a run killed by the CPU limit can't record anything — after 2 tries, close the job
       const tries = (job.plan.alertTries || 0) + 1;
       job.plan = { ...job.plan, alertTries: tries };
       await saveJob(job);
+      try { await updateStatus(job); } catch (e) { addLog(job, `סטטוס: ${(e as Error).message}`); }
+      try { await checkSyncHealth(job); await checkQuotaWarn(); } catch { /* best-effort */ }
+      // a light sync during the day doesn't need the shipment-alert check (it reads every stored dataset)
+      const pp = job.plan?.parts || {};
+      const wantAlerts = job.trigger === 'nightly' || pp.poOpen || pp.purch;
       let alerts: unknown = null;
       if (tries > 2) alerts = { error: 'בדיקת ההתראות לא הסתיימה פעמיים — דולגה' };
-      else try { alerts = await runAlerts(`sync ${job.trigger}`); } catch (e) { alerts = { error: String((e as Error).message || e) }; }
-      try { await staleShipmentsAlert(); } catch { /* best-effort */ }
+      else if (wantAlerts) { try { alerts = await runAlerts(`sync ${job.trigger}`); } catch (e) { alerts = { error: String((e as Error).message || e) }; } }
+      if (job.trigger === 'nightly') { try { await staleShipmentsAlert(); } catch { /* best-effort */ } }
       const a: any = alerts;
-      addLog(job, a?.error ? `בדיקת התראות נכשלה: ${a.error}` : a?.sent ? `נשלחה התראה (${a.sent})` : 'אין התראות חדשות');
+      if (wantAlerts) addLog(job, a?.error ? `בדיקת התראות נכשלה: ${a.error}` : a?.sent ? `נשלחה התראה (${a.sent})` : 'אין התראות חדשות');
       await saveJob(job, { status: 'done', finished_at: new Date().toISOString(), lease_until: null, error: job.plan.hadFailures ? 'partial' : null });
       return { done: true, id: job.id, alerts };
     }
     let forms: any = null;
     let schemaRefreshed = false;
+    let quotaHit = '';
     const pending = job.steps.filter((s: any) => !s.done && !s.failed);
+    const usage: Record<string, { rows: number; calls: number }> = {};
     if (pending.length) {
       forms = await loadSchema();
       await pool(pending, PARALLEL, async (step: any) => {
-        if (Date.now() - started > STEP_BUDGET_MS) return;
+        if (Date.now() - started > STEP_BUDGET_MS || quotaHit) return;
+        const ctr = { rows: 0, calls: 0 };
+        const q = (form: string, opts: Record<string, string>) => query(form, opts, ctr);
         try {
           let payload;
-          try { payload = await runStep(step, { forms, query }); }
+          try { payload = await runStep(step, { forms, query: q }); }
           catch (e) {
             if (!(e instanceof MissingFieldError) || schemaRefreshed) throw e;
             schemaRefreshed = true; forms = await loadSchema(true);
-            payload = await runStep(step, { forms, query });
+            payload = await runStep(step, { forms, query: q });
           }
           await putStage(job.id, step.id, payload);
           step.done = true;
           if (payload?.skipped && !job.log.some((l: string) => l.includes(payload.skipped))) addLog(job, payload.skipped);
         } catch (e) {
+          const msg = String((e as Error).message || e).slice(0, 300);
           step.attempts = (step.attempts || 0) + 1;
-          step.lastError = String((e as Error).message || e).slice(0, 300);
-          if (step.attempts >= MAX_ATTEMPTS) { step.failed = step.lastError; addLog(job, `${step.id}: נכשל — ${step.lastError}`); }
+          step.lastError = msg;
+          // the quota ran out: no retries (each would be refused) — the whole job stops
+          if (QUOTA_ERR.test(msg)) { quotaHit = msg; step.failed = msg; }
+          else if (step.attempts >= MAX_ATTEMPTS) { step.failed = msg; addLog(job, `${step.id}: נכשל — ${msg}`); }
+        } finally {
+          step.rows = (step.rows || 0) + ctr.rows;
+          const part = partOfStep(step.id);
+          const u = usage[part] ||= { rows: 0, calls: 0 };
+          u.rows += ctr.rows; u.calls += ctr.calls;
         }
       });
+      const src = job.trigger === 'nightly' ? (job.plan?.weekly ? 'weekly' : 'nightly') : 'manual';
+      for (const [part, u] of Object.entries(usage)) await addUsage(src, part, u.rows, u.calls).catch(() => {});
+      if (quotaHit) {
+        job.steps.forEach((s: any) => { if (!s.done && !s.failed) s.failed = quotaHit; });
+        addLog(job, 'נגמרה מכסת שורות הקריאה החודשית בפריוריטי — הסנכרון נעצר (בלי ניסיונות חוזרים). מה שכבר נקרא נשמר.');
+        await writeState({ priorityQuotaBlocked: { at: new Date().toISOString(), until: firstOfNextMonth(), msg: quotaHit, jobId: job.id } });
+      }
       const done = job.steps.filter((s: any) => s.done).length;
-      addLog(job, `התקדמות: ${done}/${job.steps.length} חלקים`);
+      const rowsNow = job.steps.reduce((n: number, s: any) => n + (s.rows || 0), 0);
+      addLog(job, `התקדמות: ${done}/${job.steps.length} חלקים · ${rowsNow.toLocaleString()} שורות נקראו`);
       await saveJob(job);
     }
     const left = job.steps.filter((s: any) => !s.done && !s.failed).length;
@@ -223,18 +372,26 @@ async function tick() {
       await pool(doneSteps, 8, async (s: any) => { payloads[s.id] = await getStage(job.id, s.id); });
       const failed: Record<string, string> = {};
       job.steps.filter((s: any) => s.failed).forEach((s: any) => { failed[s.id] = s.failed; });
+      const ids: string[] = doneSteps.map((s: any) => s.id);
+      const has = (pre: string) => ids.some(id => id === pre || id.startsWith(pre));
       const prevState = await readState(['procurementStock', 'procurementCost', 'procurementMinStock', 'procurementSupplier', 'procurementMOQ', 'procurementCurrency',
         'procurementNames', 'procurementCostHistory', 'procurementInvSlots', 'openOrders', 'procurementReceiptLog', 'procurementDraftQty', 'procFilesMeta', 'prioritySyncThrough']);
+      // only the stored data this job changes is read back (a light job stays light)
       const prevSets: Record<string, unknown> = {};
-      for (const k of ['procSalesLines', 'procPurchaseLines', 'procPoMeta', 'stockHistory']) prevSets[k] = await readDataset(k);
+      const setsNeeded = [...(has('sales:') ? ['procSalesLines'] : []), ...(has('purch:') ? ['procPurchaseLines'] : []),
+        ...(has('po') ? ['procPoMeta'] : []), ...(has('items') || has('stock') ? ['stockHistory'] : []), ...(has('customers-new') ? ['priorityCustomers'] : [])];
+      for (const k of setsNeeded) prevSets[k] = await readDataset(k);
       const res = finalizeSync({ prev: { appState: prevState, datasets: prevSets }, payloads, failed, since: job.plan.since, sSince: job.plan.sSince, pSince: job.plan.pSince, months: job.plan.months });
+      if (!has('po')) delete res.datasets.procPoMeta; // PO dates are rewritten only when PO data came in
       for (const [k, v] of Object.entries(res.datasets)) await writeDataset(k, v);
       await writeState(res.appState);
       res.log.forEach((l: string) => addLog(job, l));
       const hadFailures = Object.keys(failed).length > 0;
-      addLog(job, hadFailures ? `הסתיים עם ${Object.keys(failed).length} חלקים שנכשלו — מה שנכשל לא עודכן` : `הסתיים בהצלחה (${Math.round((Date.now() - new Date(job.started_at).getTime()) / 1000)} שנ׳)`);
+      const rowsAll = job.steps.reduce((n: number, s: any) => n + (s.rows || 0), 0);
+      addLog(job, hadFailures ? `הסתיים עם ${Object.keys(failed).length} חלקים שנכשלו — מה שנכשל לא עודכן` : `הסתיים בהצלחה (${Math.round((Date.now() - new Date(job.started_at).getTime()) / 1000)} שנ׳ · ${rowsAll.toLocaleString()} שורות)`);
+      if (!hadFailures && (await readState(['priorityQuotaBlocked'])).priorityQuotaBlocked) await writeState({ priorityQuotaBlocked: null });
       await clearStage(job.id, job.steps.map((s: any) => s.id)).catch(() => {});
-      // the data is saved; the alerts check runs in the next tick (see the top of tick())
+      // the data is saved; status / health mail / alerts run in the next tick (see the top of tick())
       job.plan = { ...(job.plan || {}), merged: true, hadFailures };
       await saveJob(job, { lease_until: null });
       return { merged: true, id: job.id };
@@ -432,15 +589,35 @@ Deno.serve(async (req) => {
   try {
     if (action === 'start') {
       if (caller === 'scheduler') return json({ error: 'not allowed' }, 403);
-      const r = await createJob(body.kind === 'full' ? 'full' : 'incremental', 'manual', caller, body.months != null ? Number(body.months) : undefined);
+      const parts = body.parts ? cleanParts(body.parts) : LEGACY[body.kind === 'full' ? 'full' : 'incremental'];
+      if (!Object.keys(parts).length) return json({ error: 'לא נבחר מה לסנכרן' }, 400);
+      // the quota: paused (ran out) or nearly used up → the sync center asks the person first (force)
+      if (!body.force) {
+        const q = await quotaInfo();
+        if (q.blocked) return json({ needForce: 'blocked', ...q });
+        if (q.pct >= 95 && HEAVY(parts)) return json({ needForce: 'near', ...q });
+      }
+      const label = String(body.label || (body.kind === 'full' ? 'סנכרון מלא' : 'סנכרון ידני')).slice(0, 60);
+      const r = await createJob({ parts, label, trigger: 'manual', by: caller, months: body.months != null ? Number(body.months) : undefined });
       return json({ id: r.job.id, existing: r.existing });
+    }
+    if (action === 'quota-clear') {
+      if (caller === 'scheduler') return json({ error: 'not allowed' }, 403);
+      await writeState({ priorityQuotaBlocked: null });
+      return json({ ok: true });
     }
     if (action === 'nightly') {
       const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', hour12: false }).format(new Date()));
       if (hour !== 22 && !body.force) return json({ skipped: `not 22:00 in Israel (now ${hour}:00)` });
       const { data: recent } = await sb.from('sync_jobs').select('id').eq('trigger', 'nightly').gte('created_at', new Date(Date.now() - 3 * 3600_000).toISOString()).limit(1);
       if (recent && recent.length) return json({ skipped: 'nightly job already created' });
-      const r = await createJob('incremental', 'nightly', 'scheduler');
+      const q = await quotaInfo();
+      // quota ran out this month: nothing is read until the 1st (or until the person resumes in the sync center)
+      if (q.blocked) { try { await checkStale(); } catch { /* best-effort */ } return json({ skipped: `quota paused until ${q.blocked.until}` }); }
+      // Saturday night (מוצאי שבת): the weekly sync — unless the quota is nearly used up
+      const wd = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', weekday: 'short' }).format(new Date());
+      const weekly = (wd === 'Sat' || body.weekly) && q.pct < 95;
+      const r = await createJob({ parts: weekly ? WEEKLY_PARTS : NIGHTLY_PARTS, label: weekly ? WEEKLY_LABEL : 'סנכרון לילי', trigger: 'nightly', by: 'scheduler' });
       return json({ id: r.job.id, existing: r.existing, tick: await tick() });
     }
     if (action === 'tick') return json(await tick());
@@ -449,6 +626,7 @@ Deno.serve(async (req) => {
       const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', hour12: false }).format(new Date()));
       const force = !!body.force;
       if (hour !== 7 && !force) return json({ skipped: `not 07:xx in Israel (now ${hour}:00)` });
+      if (!force) { try { await checkStale(); } catch { /* best-effort */ } }
       return json(await sendMorning(caller, force));
     }
     if (action === 'digest') {

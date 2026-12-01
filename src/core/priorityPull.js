@@ -151,21 +151,53 @@ async function pullItems(forms, query) {
     notes: balSub && balField ? [] : [`יתרות מלאי: לא נמצא תת-טופס יתרות ב-LOGPART — הכמויות לא עודכנו`] };
 }
 
+// ── 1b. stock balances only (every night) — active items, item code + name + balance ──
+// Same balances as pullItems, a fraction of the rows: no inactive items, no item-card fields.
+async function pullStock(forms, query) {
+  const d = describe(forms, 'LOGPART');
+  const f = d.fields;
+  const sku = need(f, F.part, 'מק"ט', 'LOGPART'), des = need(f, F.partDes, 'תאור', 'LOGPART');
+  const st = pick(f, F.status), inv = pick(f, F.invFlag);
+  const balSub = Object.keys(d.subforms || {}).find(n => /BAL/.test(n));
+  const balField = balSub ? pick(d.subforms[balSub], F.balance) : null;
+  if (!balSub || !balField) return { rows: [], hasBalances: false, notes: ['יתרות מלאי: לא נמצא תת-טופס יתרות ב-LOGPART — הכמויות לא עודכנו'] };
+  const opts = { select: sel(sku, des, st, inv), expand: `${balSub}($select=${balField})` };
+  let rows;
+  try { rows = await query('LOGPART', { ...opts, filter: st ? `${st} eq 'פעיל'` : '' }); }
+  catch (e) { if (!st || /limit exceeded/i.test(e?.message || '')) throw e; rows = await query('LOGPART', opts); } // filter not accepted → all items
+  const out = [];
+  for (const r of rows) {
+    if (!r[sku] || (st && r[st] && r[st] !== 'פעיל') || (inv && r[inv] && r[inv] !== 'Y')) continue;
+    out.push({ 'מק"ט': r[sku], 'תאור מוצר': r[des], 'יתרה': (r[balSub] || []).reduce((s, b) => s + numv(b[balField]), 0) });
+  }
+  return { rows: out, hasBalances: true, notes: [] };
+}
+
 // ── 2. customer cards ──
-async function pullCustomers(forms, query) {
+// opts.since → only customers opened since that day (every night; the full list is read once a week).
+// opts.priceLists → also which price lists each customer is on (CUSTPLIST_SUBFORM) — for the item card's prices.
+async function pullCustomers(forms, query, { since = null, priceLists = false } = {}) {
   const d = describe(forms, 'CUSTOMERS');
   const f = d.fields;
   const num = need(f, ['CUSTNAME'], 'מס. לקוח', 'CUSTOMERS'), name = need(f, ['CUSTDES'], 'שם לקוח', 'CUSTOMERS');
   const cols = { status: pick(f, ['STATDES']), created: pick(f, ['CREATEDDATE']), city: pick(f, ['STATEA', 'STATE']),
     agent: pick(f, ['AGENTNAME']), pay: pick(f, ['PAYDES']), type: pick(f, ['CTYPENAME']), zone: pick(f, ['ZONEDES']), credit: pick(f, ['MAX_CREDIT']) };
-  const rows = await query('CUSTOMERS', { select: sel(num, name, ...Object.values(cols)) });
-  const out = {};
+  if (since && !cols.created) return { customers: {}, partial: true, skipped: 'לקוחות חדשים: אין שדה תאריך פתיחה בכרטיס לקוח — מתעדכנים רק בסנכרון השבועי' };
+  const plSub = priceLists ? Object.keys(d.subforms || {}).find(n => /^CUSTPLIST/.test(n)) : null;
+  const plField = plSub && (d.subforms[plSub] || []).includes('PLNAME') ? 'PLNAME' : null;
+  const rows = await query('CUSTOMERS', {
+    select: sel(num, name, ...Object.values(cols)),
+    filter: since ? `${cols.created} ge ${since}T00:00:00Z` : '',
+    expand: plSub && plField ? `${plSub}($select=${plField})` : '',
+  });
+  const out = {}, map = {};
   for (const r of rows) {
     const c = { num: r[num], name: r[name] };
     for (const [k, fld] of Object.entries(cols)) if (fld) c[k] = k === 'created' ? iso(r[fld]) : k === 'credit' ? numv(r[fld]) || null : (r[fld] || '');
     out[r[num]] = c;
+    if (plSub && plField) (r[plSub] || []).forEach(p => { if (p[plField]) (map[p[plField]] ||= []).push(r[name] || r[num]); });
   }
-  return out;
+  return { customers: out, partial: !!since, ...(plSub && plField ? { priceLists: map } : {}) };
 }
 
 // ── 3. purchase orders ──
@@ -311,11 +343,69 @@ export const planSteps = ({ since = {}, poFull = false, now = Date.now(), months
   return { steps, sSince, pSince };
 };
 
+// ── sync parts: each can run by itself (the sync center), the schedules combine them ──
+// est = rows a run reads (Priority counts the rows it returns — the monthly quota); the app shows the
+// last measured number once there is one. perDay = rows per day of invoices, for the windowed parts.
+export const SYNC_PARTS = {
+  stock:     { label: 'מלאי', desc: 'יתרות מלאי של הפריטים הפעילים', est: 2500 },
+  items:     { label: 'כרטיסי פריטים', desc: 'ספק, מחיר קניה, משפחה, מינימום ויחידות — כולל פריטים לא פעילים (מעדכן גם את המלאי)', est: 4500 },
+  customers: { label: 'לקוחות ומחירונים', desc: 'כרטיסי הלקוחות, ואיזה לקוח משויך לאיזה מחירון', est: 5000 },
+  poOpen:    { label: 'הזמנות רכש פתוחות', desc: 'מה הוזמן מספקים ועוד לא הגיע', est: 500 },
+  sales:     { label: 'חשבוניות מכירה', desc: 'מה נמכר, למי ומתי', windowed: true, perDay: 160 },
+  purch:     { label: 'חשבוניות ספק והזמנות רכש', desc: 'קניות, מחירי קניה, ותאריכי שליחה ואספקה של הזמנות', windowed: true, perDay: 20 },
+};
+export const PART_IDS = Object.keys(SYNC_PARTS);
+// The schedules (server): every night a light sync; Saturday night (מוצאי שבת) the weekly one.
+export const QUICK_PARTS = { stock: true, poOpen: true, sales: 3, purch: 3 };
+export const NIGHTLY_PARTS = { ...QUICK_PARTS, newCustomers: 7 };
+export const WEEKLY_PARTS = { items: true, customers: true, poOpen: true, sales: OVERLAP_DAYS, purch: OVERLAP_DAYS };
+export const MAX_GAP_DAYS = 120; // a failed stretch longer than this needs a full sync
+// The step a part's id belongs to (for "last updated" per part)
+export const partOfStep = (id) => id === 'items' ? 'items' : id === 'stock' ? 'stock' : id.startsWith('customers') ? 'customers'
+  : id === 'po-open' ? 'poOpen' : id.startsWith('sales:') ? 'sales' : (id.startsWith('purch:') || id.startsWith('po:')) ? 'purch' : 'other';
+
+// parts: { stock?, items?, customers?, newCustomers?: days, poOpen?, sales?: days | 'full', purch?: days | 'full' }
+// through: prioritySyncThrough — invoices are always read from the last good sync on (a failed night is caught up),
+// never less than the days asked for. has: which stored datasets exist (none yet → that part reads its full history).
+export const planParts = ({ parts = {}, through = {}, has = {}, months = FULL_MONTHS, poFull = false, now = Date.now() }) => {
+  const fullStart = isoDaysAgo(Math.round(syncMonthsOf(months) * 30.5), now);
+  const steps = [];
+  if (parts.items) steps.push({ id: 'items' }); else if (parts.stock) steps.push({ id: 'stock' });
+  if (parts.customers) steps.push({ id: 'customers' });
+  else if (parts.newCustomers) steps.push({ id: 'customers-new', since: isoDaysAgo(Number(parts.newCustomers) || 7, now) });
+  if (parts.poOpen) steps.push({ id: 'po-open' });
+  const since = {}, gaps = {};
+  const sinceOf = (want, slot, dataset) => {
+    if (want === 'full' || !has[dataset] || !through[slot]) return null;
+    let d = isoDaysAgo(Math.max(1, Number(want) || 3), now);
+    const t = new Date(through[slot] + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() - 1);
+    const fromThrough = t.toISOString().slice(0, 10);
+    if (fromThrough < d) { d = fromThrough; gaps[slot] = fromThrough; }
+    if (d < isoDaysAgo(MAX_GAP_DAYS, now)) d = isoDaysAgo(MAX_GAP_DAYS, now);
+    return d < fullStart ? null : d;
+  };
+  let sSince = null, pSince = null;
+  if (parts.sales) {
+    since.salesLines = sinceOf(parts.sales, 'salesLines', 'procSalesLines');
+    sSince = since.salesLines || fullStart;
+    for (const form of SALES_FORMS) for (const w of monthWindows(sSince, now)) steps.push({ id: `sales:${form}:${w[0].slice(0, 10)}`, form, w });
+  }
+  if (parts.purch) {
+    since.purchaseLines = sinceOf(parts.purch, 'purchaseLines', 'procPurchaseLines');
+    pSince = since.purchaseLines || fullStart;
+    for (const w of monthWindows(poFull ? fullStart : pSince, now)) steps.push({ id: `po:${w[0].slice(0, 10)}`, w });
+    for (const w of monthWindows(pSince, now)) steps.push({ id: `purch:${w[0].slice(0, 10)}`, w });
+  }
+  return { steps, since, sSince, pSince, gaps };
+};
+
 const NOT_OPEN = /not open|לא פתוח|לא ניתן להפעיל API|not in \$metadata|not in field list/i;
 // Run one step → a JSON payload (stored by the caller until the final step).
 export async function runStep(step, { forms, query }) {
   if (step.id === 'items') return pullItems(forms, query);
-  if (step.id === 'customers') return { customers: await pullCustomers(forms, query) };
+  if (step.id === 'stock') return pullStock(forms, query);
+  if (step.id === 'customers') return pullCustomers(forms, query, { priceLists: true });
+  if (step.id === 'customers-new') return pullCustomers(forms, query, { since: step.since });
   if (step.id === 'po-open') return pullOpenPOs(forms, query);
   if (step.id.startsWith('po:')) return pullPoWindow(forms, query, step.w);
   if (step.id.startsWith('purch:')) return pullPurchaseWindow(forms, query, step.w);
@@ -328,6 +418,19 @@ export async function runStep(step, { forms, query }) {
   }
   throw new Error(`unknown step ${step.id}`);
 }
+
+// daily stock snapshot → stock history (only items whose balance changed are stored)
+const stockSnapshot = (prevHist, stock, today) => {
+  const hist = prevHist && prevHist.days ? prevHist : { days: [] };
+  const last = {};   // balances as of the latest EARLIER day (a re-sync today replaces today's entry)
+  (hist.days || []).filter(dd => dd.d !== today).forEach(day => Object.assign(last, day.s));
+  const changes = {};
+  Object.entries(stock).forEach(([k, q]) => { if (last[k] !== q) changes[k] = q; });
+  Object.keys(last).forEach(k => { if (!(k in stock) && last[k] !== 0) changes[k] = 0; });
+  const days = (hist.days || []).filter(dd => dd.d !== today);
+  days.push({ d: today, s: changes, full: !days.length });
+  return { days };
+};
 
 // ── final step: everything pulled → the stored state the app reads ──
 // prev: { appState: { key: parsed value }, datasets: { key: value } }
@@ -368,24 +471,40 @@ export function finalizeSync({ prev, payloads, failed = {}, since = {}, sSince, 
     outState.procurementInvSlots = slots;
     outState.inventoryFileName = name;
     outSets.procItemsExtra = it.extra;
-    // daily stock snapshot → stock history (only items whose balance changed are stored)
-    if (it.hasBalances) {
-      const hist = D.stockHistory && D.stockHistory.days ? { ...D.stockHistory } : { days: [] };
-      const last = {};   // balances as of the latest EARLIER day (a re-sync today replaces today's entry)
-      (hist.days || []).filter(dd => dd.d !== today).forEach(day => Object.assign(last, day.s));
-      const changes = {};
-      Object.entries(nx.stock).forEach(([k, q]) => { if (last[k] !== q) changes[k] = q; });
-      Object.keys(last).forEach(k => { if (!(k in nx.stock) && last[k] !== 0) changes[k] = 0; });
-      const days = (hist.days || []).filter(dd => dd.d !== today);
-      days.push({ d: today, s: changes, full: !days.length });
-      outSets.stockHistory = { days };
-    }
+    if (it.hasBalances) outSets.stockHistory = stockSnapshot(D.stockHistory, nx.stock, today);
     log.push(`פריטים: ${parsed.length.toLocaleString()}`);
     (it.notes || []).forEach(n => log.push(n));
   } else if (failed.items) log.push(`פריטים לא עודכנו: ${failed.items}`);
 
+  // stock only (the nightly sync): balances + names of new items; costs, suppliers etc. stay as they are
+  const so = !it && payloads.stock;
+  if (so) {
+    if (so.hasBalances) {
+      const parsed = parseInventoryFile(so.rows);
+      const nx = applyInventory({ stock: A.procurementStock, names: A.procurementNames }, parsed, { replaceStock: true, today });
+      outState.procurementStock = nx.stock;
+      outState.procurementNames = nx.names;
+      const slots = { ...(A.procurementInvSlots || {}) };
+      slots.product = { ...(slots.product || {}), name: `Priority מלאי ${stamp}`, total: parsed.length, withQty: parsed.length, importedAt: now };
+      outState.procurementInvSlots = slots;
+      outSets.stockHistory = stockSnapshot(D.stockHistory, nx.stock, today);
+      log.push(`מלאי: ${parsed.length.toLocaleString()} פריטים`);
+    }
+    (so.notes || []).forEach(n => log.push(n));
+  } else if (failed.stock) log.push(`מלאי לא עודכן: ${failed.stock}`);
+
   // customers
-  if (payloads.customers) { outSets.priorityCustomers = payloads.customers.customers; log.push(`כרטיסי לקוחות: ${Object.keys(payloads.customers.customers).length.toLocaleString()}`); }
+  if (payloads.customers) {
+    outSets.priorityCustomers = payloads.customers.customers;
+    log.push(`כרטיסי לקוחות: ${Object.keys(payloads.customers.customers).length.toLocaleString()}`);
+    if (payloads.customers.priceLists) { outSets.custPriceLists = { at: now, map: payloads.customers.priceLists }; log.push(`מחירונים: ${Object.keys(payloads.customers.priceLists).length.toLocaleString()}`); }
+  } else if (failed.customers) log.push(`לקוחות לא עודכנו: ${failed.customers}`);
+  const nc = payloads['customers-new'];
+  if (nc) {
+    const n = Object.keys(nc.customers || {}).length;
+    if (n) { outSets.priorityCustomers = { ...(D.priorityCustomers || {}), ...nc.customers }; log.push(`לקוחות חדשים: ${n}`); }
+    if (nc.skipped && !n) log.push(nc.skipped);
+  }
 
   // open purchase orders
   if (payloads['po-open']) {
