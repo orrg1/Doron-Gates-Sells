@@ -12,7 +12,7 @@ import { loadClothing, dueCount as clothingDueCount } from './clothingModel.js';
 import * as XLSXLib from 'xlsx';
 import { supabase, flushAll, queueDataset, subscribeStatus } from './cloud.js';
 import { fetchItemPrices, fetchCustomersByPriceList } from './itemPrices.js';
-import { OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor } from './core/procModel.js';
+import { OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
 import { applyCardNames, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups } from './core/data.js';
 
 // Excel parsing ships with the site; the CDN copy (loaded later) is only a fallback.
@@ -2592,7 +2592,6 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
   // it now benefits from the per-supplier currency override in the
   // "ספקים" view. valueILS is null (not silently 1:1) when the currency is
   // foreign and no exchange rate is set in Settings.
-  const ordersEnriched = useMemo(() => enrichOrders({ openOrders, currencyMap, exchangeRates, costMap }), [openOrders, currencyMap, exchangeRates, costMap]);
   const knownSuppliers = useMemo(() => {
     const set = new Set();
     purchaseLines.forEach(l => set.add(l.s));
@@ -2626,7 +2625,10 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
   const leadStats = useMemo(() => supplierLeadTimes({ purchaseLines, poMeta, transitBySupplier,
     sinceIso: new Date(Date.now() - 540*DAY_MS).toISOString().slice(0,10) }), [purchaseLines, poMeta, transitBySupplier]);
   // Which lead time a supplier gets: your manual setting first, then the computed one (3+ deliveries), then the global slider.
-  const leadFor = useMemo(() => makeLeadFor({ leadStats, leadTimeMap, leadAddTransit, leadTime }), [leadStats, leadTimeMap, leadAddTransit, leadTime]);
+  const importSuppliers = useMemo(() => importSuppliersOf(purchaseLines), [purchaseLines]);
+  const leadFor = useMemo(() => makeLeadFor({ leadStats, leadTimeMap, leadAddTransit, leadTime, importSuppliers }), [leadStats, leadTimeMap, leadAddTransit, leadTime, importSuppliers]);
+  // open POs; one without a delivery date in Priority gets an estimate (sent + the supplier's lead time)
+  const ordersEnriched = useMemo(() => enrichOrders({ openOrders, currencyMap, exchangeRates, costMap, leadFor }), [openOrders, currencyMap, exchangeRates, costMap, leadFor]);
   const overdueOrders = useMemo(() => ordersEnriched.filter(o=>o.isOverdue), [ordersEnriched]);
   const [showOverdueOnly, setShowOverdueOnly] = useState(false);
   // Per product: how much of what's "on the way" is actually late.
@@ -2984,8 +2986,10 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
   // dependency, since this feeds into the risk score computed below. ──
   const supplierConcentration = useMemo(() => supplierConcentrationOf(supplierMap), [supplierMap]);
 
-  const productsAll = useMemo(() => computeProducts({ salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride }),
-    [leadFor, stockouts, skipStockoutMonths, outliers, outlierDecisions, salesData, stockMap, costMap, costHistory, minStockMap, supplierMap, moqMap, currencyMap, leadTimeMap, leadStats, leadAddTransit, monthsToStock, leadTime, incomingMap, overdueByProduct, avgWindowMonths, excludeCurrentMonth, supplierConcentration, exchangeRates, lastSupBySku, purchBySku, itemsExtra, orderBlock, packOverride]);
+  // what really left the stock (incl. production use) from the nightly snapshots
+  const usageBySku = useMemo(() => usageFromSnapshots({ stockHistory, purchaseLines, salesLines }), [stockHistory, purchaseLines, salesLines]);
+  const productsAll = useMemo(() => computeProducts({ usageBySku, salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride }),
+    [usageBySku, leadFor, stockouts, skipStockoutMonths, outliers, outlierDecisions, salesData, stockMap, costMap, costHistory, minStockMap, supplierMap, moqMap, currencyMap, leadTimeMap, leadStats, leadAddTransit, monthsToStock, leadTime, incomingMap, overdueByProduct, avgWindowMonths, excludeCurrentMonth, supplierConcentration, exchangeRates, lastSupBySku, purchBySku, itemsExtra, orderBlock, packOverride]);
   const products = useMemo(() => productsAll.filter(p => !p.inactive), [productsAll]);
   useEffect(() => {
     if (!jumpPending || !productsAll.length) return;
@@ -4205,7 +4209,12 @@ const renderProductRow = (p) => {
             <section>
               <h3 className={`text-sm font-bold mb-2 ${strong}`}>רכש</h3>
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-                <dt className={muted}>זמן אספקה</dt><dd className={`font-semibold ${strong}`}>{p.effectiveLeadTime} ח׳{({manual:' (ידני)',computed:' (מחושב מההזמנות)',global:' (כללי)'})[p.leadTimeSource]||''}</dd>
+                {p.demandNote && <><dt className={muted}>ביקוש לתכנון</dt><dd className={`font-semibold ${strong}`}>{Math.round(p.demandMonthly*10)/10} בחודש
+                  <span className={`block text-xs font-normal ${muted}`}>{p.demandNote.dir==='usage' ? `לפי מה שיצא מהמלאי (כולל ייצור) — ממוצע המכירות ${Math.round(p.avgMonthly*10)/10}` : `באמצע בין ממוצע 12 החודשים (${Math.round(p.avgMonthly*10)/10}) ל-3 החודשים האחרונים (${Math.round(p.last3Avg*10)/10})`}</span></dd></>}
+                {p.usage && <><dt className={muted}>יצא מהמלאי בפועל</dt><dd className={`font-semibold ${strong}`}>~{p.usage.perMonth} בחודש
+                  <span className={`block text-xs font-normal ${muted}`}>{p.usage.outflow.toLocaleString()} יח׳ ב-{p.usage.days} ימים (מתמונות המלאי הלילי), מתוכן {p.usage.sold.toLocaleString()} נמכרו{p.usage.days < 60 ? ' · נכנס לחישוב אחרי 60 ימים של נתונים' : ''}</span></dd></>}
+                {p.negativeStock != null && <><dt className={muted}>מלאי בפריוריטי</dt><dd className={`font-semibold ${isDarkMode?'text-amber-300':'text-amber-700'}`}>{p.negativeStock} <span className={`block text-xs font-normal ${muted}`}>שלילי — כנראה קליטה או ספירה שלא דווחה. בהמלצה נספר כ-0.</span></dd></>}
+                <dt className={muted}>זמן אספקה</dt><dd className={`font-semibold ${strong}`}>{p.effectiveLeadTime} ח׳{({manual:' (ידני)',computed:' (מחושב מההזמנות)','computed-few':' (מחושב מ-1–2 משלוחים — הערכה)','import-default':' (ברירת מחדל ליבוא)',global:' (כללי)'})[p.leadTimeSource]||''}</dd>
                 <dt className={muted}>מחיר קניה</dt>
                 <dd className={`font-semibold ${strong}`}>
                   {p.unitCostOriginal!=null ? formatUnitCost(p.unitCostOriginal, p.currency) : '—'}
@@ -4246,10 +4255,10 @@ const renderProductRow = (p) => {
                   <select aria-label="סטטוס הזמנה" value={p.orderMark||''} onChange={e=>setProductMark(p.sku||p.key, e.target.value||null)}
                     style={isDarkMode?{background:'#0f172a',color:'#f1f5f9'}:{}}
                     className={`px-2 py-1 rounded-lg border text-xs font-semibold ${isDarkMode?'border-slate-600':'border-slate-300 bg-white'}`}>
-                    <option value="">רגיל</option>
+                    <option value="">{p.mtoAuto ? 'אוטומטי — זוהה כ"לפי הזמנה"' : 'רגיל'}</option>
                     <option value="stop">לא להזמין יותר</option>
                     <option value="mto">לפי הזמנה — בלי מלאי ובלי התראות</option>
-                    {(orderBlock.suppliers[p.supplier]==='phasing' || p.orderMark==='keep') && <option value="keep">ממשיכים להזמין</option>}
+                    {(orderBlock.suppliers[p.supplier]==='phasing' || p.orderMark==='keep' || p.mtoAuto) && <option value="keep">ממשיכים להזמין</option>}
                   </select>
                   {p.orderBlocked && <span className={`mr-2 text-[11px] ${muted}`}>{p.orderBlocked==='supplier' ? 'הספק בהפסקה' : p.orderBlocked==='mto' ? 'לפי הזמנה' : 'לא מזמינים'} — לא נכלל בהמלצות ובהתראות</span>}
                 </dd>
@@ -5393,7 +5402,7 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
                     <div className={`text-sm ${strong}`}>{v.lastPo ? isoToDisplay(v.lastPo) : '—'}</div>
                     <div className={`text-sm ${strong}`}>{v.pb?.spend12 ? formatShort(v.pb.spend12) : '—'}</div>
                     <div>
-                      <p className={`text-sm ${strong}`}>{v.lead} ח׳ <span className={`text-xs font-normal ${muted}`}>{{manual:'ידני',computed:'מחושב',global:'ברירת מחדל'}[v.leadInfo.source]}</span></p>
+                      <p className={`text-sm ${strong}`}>{v.lead} ח׳ <span className={`text-xs font-normal ${muted}`}>{{manual:'ידני',computed:'מחושב','computed-few':'מחושב (1–2 משלוחים)','import-default':'ברירת מחדל ליבוא',global:'ברירת מחדל'}[v.leadInfo.source]}</span></p>
                       <p className={`text-xs ${v.leadInfo.source==='manual' && v.leadInfo.computedDays!=null && v.leadInfo.computedDays > v.lead*30*1.2+3 ?(isDarkMode?'text-orange-300':'text-orange-700'):muted}`}>{v.leadInfo.st ? `בפועל ~${v.leadInfo.st.median} יום (${v.leadInfo.st.n})` : 'אין נתון בפועל'}</p>
                     </div>
                     <ChevronLeft className={`w-4 h-4 ${muted}`}/>
@@ -5417,7 +5426,7 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
     const totalByCur = {};
     toOrder.forEach(p => { if (p.unitCostOriginal) { const c = p.currency||'ILS'; totalByCur[c] = (totalByCur[c]||0) + orderQtyFor(p)*p.unitCostOriginal; } });
     const grid = { gridTemplateColumns:`var(--rz-cols, minmax(220px,1.4fr) ${months.length*24}px 70px 76px 170px 80px 110px 150px)` };
-    const markOpts = (p) => [['', 'רגיל'], ['stop', 'לא להזמין יותר'], ['mto', 'לפי הזמנה'], ...((v.phasing || p.orderMark==='keep') ? [['keep', 'ממשיכים להזמין']] : [])];
+    const markOpts = (p) => [['', p.mtoAuto ? 'אוטומטי — לפי הזמנה' : 'רגיל'], ['stop', 'לא להזמין יותר'], ['mto', 'לפי הזמנה'], ...((v.phasing || p.orderMark==='keep' || p.mtoAuto) ? [['keep', 'ממשיכים להזמין']] : [])];
     const needAlt = v.phasing ? allRows.filter(p => p.orderMark !== 'keep' && p.orderMark !== 'stop' && p.avgMonthly > 0)
       .sort((a, b) => (b.avgMonthly*(b.unitCost||1)) - (a.avgMonthly*(a.unitCost||1))) : [];
     const markedHere = allRows.filter(p => p.orderMark);
@@ -5440,7 +5449,7 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
               </div>
             )}
             {v.ownMade && <p className={`text-sm ${muted}`}>מוצרים שמשפחת המוצר שלהם ב-Priority היא "ייצור עצמי" — כאן רואים כמה לייצר, לא להזמין מספק.</p>}
-            <p className={`text-sm ${muted}`}>{v.items.length} מוצרים · {v.ownMade ? 'זמן ייצור' : 'זמן אספקה'} {v.lead} ח׳ ({{manual:'ידני',computed:'מחושב מההזמנות',global:'ברירת מחדל'}[v.leadInfo.source]}){v.pb?.mainCur && v.pb.mainCur!=='ILS' ? ` · מטבע ${v.pb.mainCur}` : ''}</p>
+            <p className={`text-sm ${muted}`}>{v.items.length} מוצרים · {v.ownMade ? 'זמן ייצור' : 'זמן אספקה'} {v.lead} ח׳ ({{manual:'ידני',computed:'מחושב מההזמנות','computed-few':'מחושב מ-1–2 משלוחים — הערכה','import-default':'ברירת מחדל ליבוא — 3 ח׳',global:'ברירת מחדל'}[v.leadInfo.source]}){v.pb?.mainCur && v.pb.mainCur!=='ILS' ? ` · מטבע ${v.pb.mainCur}` : ''}</p>
           </div>
           <div className="flex-1"/>
           <div className={`flex flex-wrap gap-5 rounded-xl border px-4 py-2.5 text-sm ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200'}`}>
@@ -6403,7 +6412,7 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
                         <b className={`shrink-0 text-sm tabular-nums ${isDarkMode?'text-blue-300':'text-blue-700'}`}>{o.orderedQty.toLocaleString()} יח׳</b>
                       </div>
                       <p className={`text-xs ${isDarkMode?'text-slate-400':'text-slate-500'}`}>
-                        <span className="font-mono font-semibold">{o.poNumber||'—'}</span>{o.poStatus?` · ${o.poStatus}`:''} · הוזמן {o.orderDate||'—'} · אספקה <span className={o.isOverdue?'text-red-500 font-bold':''}>{o.expectedDate||'—'}{o.isOverdue?` (באיחור ${o.daysLate} ימים)`:''}</span>{o.valueILS!=null?` · ${formatCurrency(o.valueILS)}`:''}
+                        <span className="font-mono font-semibold">{o.poNumber||'—'}</span>{o.poStatus?` · ${o.poStatus}`:''} · הוזמן {o.orderDate||'—'} · אספקה <span className={o.isOverdue?'text-red-500 font-bold':''}>{o.expectedDate||(o.expectedEst?`~${o.expectedEst} (משוער)`:'—')}{o.isOverdue?` (באיחור ${o.daysLate} ימים${o.overdueEstimated?' לפי ההערכה':''})`:''}</span>{o.valueILS!=null?` · ${formatCurrency(o.valueILS)}`:''}
                       </p>
                     </li>
                   ))}
@@ -6468,8 +6477,8 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
                           </td>
                           <td className={`px-4 py-3.5 text-xs ${isDarkMode?'text-slate-400':'text-slate-500'}`}>{order.orderDate||'—'}</td>
                           <td className={`px-4 py-3.5 text-xs ${isOverdue?'text-red-500 font-bold':(isDarkMode?'text-slate-400':'text-slate-500')}`}>
-                            {order.expectedDate||'—'}
-                            {isOverdue && <div className="text-[10px]">באיחור {order.daysLate} ימים</div>}
+                            {order.expectedDate||(order.expectedEst?<span title="אין תאריך אספקה בפריוריטי — תאריך השליחה + זמן האספקה של הספק">~{order.expectedEst} <span className="text-[10px]">(משוער)</span></span>:'—')}
+                            {isOverdue && <div className="text-[10px]">באיחור {order.daysLate} ימים{order.overdueEstimated?' (לפי ההערכה)':''}</div>}
                           </td>
                           <td className="px-4 py-3.5">
                             <span className={`inline-block text-xs px-2 py-1 rounded-lg border font-medium ${statusStyle}`}>{order.poStatus||statusLabel}</span>

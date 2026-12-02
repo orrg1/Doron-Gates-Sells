@@ -4,7 +4,7 @@
 import { mergeLinesIntoMonthly, detectOutliers, saleLineId, supplierLeadTimes, matchShipSupplier, shipmentStage, daysBetween, stockTimelines, stockoutSummary,
   purchasePriceHistory, priceIncreases, priceCheck, linkShipmentsToPOs, returnsAnalysis, productStartDates, inactiveSkusOf, withShipMarks, withShipSups, applyCardNames, DAY_MS, isoToDisplay } from './data.js';
 import { gadishBringList } from './warehouse.js';
-import { computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor } from './procModel.js';
+import { computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './procModel.js';
 
 // Items that sell but whose stock + incoming is well beyond the plan's need.
 export const excessOf = (products, marginMonths = 3) => {
@@ -138,12 +138,12 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
   const transitBySupplier = {};
   shipments.forEach(s => { const sup = supOf(s); if (sup && s.dep && s.arr) { const d = daysBetween(s.dep, s.arr); if (d > 0 && d < 120) (transitBySupplier[sup] ||= []).push(d); } });
   const leadStats = supplierLeadTimes({ purchaseLines, poMeta: sets.procPoMeta || {}, transitBySupplier, sinceIso: iso(now - 540 * DAY_MS) });
-  const leadFor = makeLeadFor({ leadStats, leadTimeMap: app.procurementLeadTime || {}, leadAddTransit: app.procLeadAddTransit || {}, leadTime: app.procDefaultLeadTime != null && Number.isFinite(Number(app.procDefaultLeadTime)) ? Number(app.procDefaultLeadTime) : 1 });
+  const leadFor = makeLeadFor({ leadStats, importSuppliers: importSuppliersOf(purchaseLines), leadTimeMap: app.procurementLeadTime || {}, leadAddTransit: app.procLeadAddTransit || {}, leadTime: app.procDefaultLeadTime != null && Number.isFinite(Number(app.procDefaultLeadTime)) ? Number(app.procDefaultLeadTime) : 1 });
 
-  const ordersEnriched = enrichOrders({ openOrders, currencyMap, exchangeRates, costMap });
+  const ordersEnriched = enrichOrders({ openOrders, currencyMap, exchangeRates, costMap, leadFor });
   const purchBySku = {}, lastSupBySku = {};
   purchaseLines.forEach(l => { if (l.junk) return; (purchBySku[l.k] ||= []).push(l); if (!lastSupBySku[l.k]) lastSupBySku[l.k] = l; });
-  const productsAll = computeProducts({ salesData, excludeCurrentMonth: app.excludeCurrentMonth !== false, avgWindowMonths: Number.isFinite(Number(app.procAvgWindow)) && app.procAvgWindow != null ? Number(app.procAvgWindow) : 12, stockouts, skipStockoutMonths: app.procSkipStockoutMonths !== '0' && app.procSkipStockoutMonths !== 0,
+  const productsAll = computeProducts({ usageBySku: usageFromSnapshots({ stockHistory: sets.stockHistory, purchaseLines, salesLines }), salesData, excludeCurrentMonth: app.excludeCurrentMonth !== false, avgWindowMonths: Number.isFinite(Number(app.procAvgWindow)) && app.procAvgWindow != null ? Number(app.procAvgWindow) : 12, stockouts, skipStockoutMonths: app.procSkipStockoutMonths !== '0' && app.procSkipStockoutMonths !== 0,
     stockMap, minStockMap: app.procurementMinStock || {}, lastSupBySku, supplierMap, costMap, itemsExtra: sets.procItemsExtra || {}, currencyMap, exchangeRates,
     costHistory: app.procurementCostHistory || {}, purchBySku, leadFor, incomingMap: incomingMapOf(openOrders), overdueByProduct: overdueByProductOf(ordersEnriched),
     moqMap: app.procurementMOQ || {}, monthsToStock: Number(app.procMonthsToStock) || 2, supplierConcentration: supplierConcentrationOf(supplierMap), outliers, outlierDecisions: decisions, orderBlock: app.procOrderBlock || {}, packOverride: app.procPackSize || {} });
@@ -159,7 +159,7 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
 
   // 2. on the way: late POs, delayed shipments
   const latePOs = ordersEnriched.filter(o => o.isOverdue).sort((a, b) => b.daysLate - a.daysLate);
-  const lateBySup = {}; latePOs.forEach(o => { const s = (lateBySup[o.supplier || '—'] ||= { name: o.supplier || '—', lines: 0, maxDays: 0, pos: new Set() }); s.lines++; s.maxDays = Math.max(s.maxDays, o.daysLate); if (o.poNumber) s.pos.add(o.poNumber); });
+  const lateBySup = {}; latePOs.forEach(o => { const s = (lateBySup[o.supplier || '—'] ||= { name: o.supplier || '—', lines: 0, maxDays: 0, pos: new Set(), est: true }); s.lines++; if (!o.overdueEstimated) s.est = false; s.maxDays = Math.max(s.maxDays, o.daysLate); if (o.poNumber) s.pos.add(o.poNumber); });
   const delayed = shipments.map(s => ({ ...s, stage: shipmentStage(s, today), delayDays: s.change ? Math.round(daysBetween(s.change.from, s.change.to)) : 0 }))
     .filter(s => s.stage.idx < 2 && s.delayDays > 0).sort((a, b) => b.delayDays - a.delayDays);
 
@@ -248,7 +248,7 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
         coverDays: p.effectiveCoverDays, leadMonths: p.effectiveLeadTime, suggestedOrder: p.suggestedOrder || 0, unitCost: p.unitCost != null ? Math.round(p.unitCost * 100) / 100 : null,
         minStock: p.minStock ?? null, lifecycle: p.lifecycle || '', ...(p.packSize > 1 ? { packSize: p.packSize } : {}) })),
       orders: ordersEnriched.map(o => ({ po: o.poNumber || '', supplier: o.supplier || '', sku: o.productKey || '', name: names[o.productKey] || o.productName || '', qty: o.orderedQty || 0,
-        ordered: o.orderDate || '', expected: o.expectedDate || '', late: o.isOverdue ? o.daysLate : 0, valueILS: o.valueILS != null ? Math.round(o.valueILS) : null })),
+        ordered: o.orderDate || '', expected: o.expectedDate || (o.expectedEst ? `~${o.expectedEst} (estimated)` : ''), late: o.isOverdue ? o.daysLate : 0, valueILS: o.valueILS != null ? Math.round(o.valueILS) : null })),
       shipments: shipments.map(s => { const w = withShipSups({ ...s, matched: supOf(s) }, app.procShipExtraSups || {}); const st = shipmentStage(s, today);
         return { container: s.cont || '', file: s.file || '', supplier: w.sups?.length ? w.sups.join(' + ') : s.sup, forwarderName: s.sup, from: s.from || '', to: s.to || '',
           departed: s.dep || '', arrival: s.arr || '', stage: st.label, received: st.idx === 3, delayDays: s.change ? Math.round(daysBetween(s.change.from, s.change.to)) : 0,
@@ -295,7 +295,7 @@ export const renderDigestHtml = (d, { siteUrl }) => {
         table(['מוצר', 'מלאי', 'מספיק ל', 'לייצר'], d.toMakeList.map(x => [`${x.now ? '<b style="color:#C8322B">●</b> ' : ''}${prodLink(siteUrl, x.name, x.k || x.sku)}<br><span style="color:#94a3b8;font-size:11px">${esc(x.sku || '')}</span>`, x.stock ?? '—', x.coverDays == null ? '—' : `${x.coverDays} ימים`, `<b>${(x.qty || 0).toLocaleString('en-US')}</b>`]))
         + (d.toMake > d.toMakeList.length ? p(`<span style="font-size:12px;color:#64748b">ועוד ${d.toMake - d.toMakeList.length} — באתר</span>`) : '') : ''), proc)}
     ${sec('מה בדרך — באיחור ונדחה', p(`הזמנות רכש באיחור: <b>${d.latePOLines}</b> שורות`) +
-      table(['ספק', 'שורות', 'איחור מרבי', 'הזמנות'], d.latePOs.slice(0, 8).map(s => [esc(s.name), s.lines, `${s.maxDays} ימים`, esc(s.pos.slice(0, 4).join(', '))])) +
+      table(['ספק', 'שורות', 'איחור מרבי', 'הזמנות'], d.latePOs.slice(0, 8).map(s => [esc(s.name), s.lines, `${s.maxDays} ימים${s.est ? ' (משוער)' : ''}`, esc(s.pos.slice(0, 4).join(', '))])) +
       (d.delayed.length ? '<div style="height:10px"></div>' + table(['מכולה / תיק', 'ספק', 'הגעה', 'נדחה'], d.delayed.map(s => [contCell(s), esc(s.sup), esc(isoToDisplay(s.arr)), `${s.delayDays} ימים (היה ${esc(isoToDisplay(s.from))})`])) : ''), proc)}
     ${sec('התייקרויות בחשבוניות ספק השבוע', table(['מוצר', 'ספק', 'קודם', 'עכשיו', 'שינוי'], d.priceUps.map(x => [prodLink(siteUrl, x.name, x.k || x.sku), esc(x.s), `${x.prevP} ${esc(x.cur)}`, `<b>${x.p} ${esc(x.cur)}</b>`, `<b style="color:#C8322B">${pctS(x.pct)}</b>`])), proc)}
     ${sec('מלאי עודף', p(`כסף שיושב במלאי עודף: <b>${ils(d.excessValue)}</b> · הזמנות פתוחות על מוצרים בעודף: <b>${d.excessPOCount}</b>`) +

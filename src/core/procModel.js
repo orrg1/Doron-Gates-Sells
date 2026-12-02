@@ -29,10 +29,14 @@ export const PROC_STATUS_LABEL = { now:'להזמין עכשיו', soon:'להזמ
 // The single note shown under a product name — the most important one wins.
 export const procChip = (p) => {
   if (p.inactive) return { t:'מוצר לא פעיל בפריוריטי', k:'muted' };
-  if (p.orderBlocked === 'mto') return { t:'לפי הזמנה — בלי מלאי ובלי התראות', k:'muted' };
+  if (p.orderBlocked === 'mto') return { t: p.mtoAuto === 'own' ? 'ייצור עצמי — המלאי לא מתעדכן בפריוריטי, בלי המלצת הזמנה' : p.mtoAuto === 'size' ? 'לפי מידה — לא מחזיקים במלאי' : 'לפי הזמנה — בלי מלאי ובלי התראות', k:'muted' };
+  if (p.negativeStock != null) return { t:`מלאי שלילי בפריוריטי (${p.negativeStock}) — לבדוק; בחישוב נספר כ-0`, k:'watch' };
   if (p.overdue) return { t:`הזמנה באיחור ${p.overdue.maxDays} ימים`, k:'now' };
   if (p.shortNowCoveredByPO) return { t:'חסר עכשיו · מכוסה בהזמנה', k:'watch' };
   if (p.priceChangePct!=null && Math.abs(p.priceChangePct) >= 3) return { t:`מחיר קניה ${p.priceChangePct>0?'עלה':'ירד'} ${Math.abs(p.priceChangePct).toFixed(0)}%`, k: p.priceChangePct>0 ? 'watch' : 'muted' };
+  if (p.demandNote?.dir === 'usage') return { t:`נצרך גם לייצור — ~${Math.round(p.demandNote.perMonth)} בחודש (לפי המלאי)`, k:'watch' };
+  if (p.demandNote?.dir === 'down') return { t:`מכירות בירידה — ההמלצה לפי ${Math.round(p.demandMonthly * 10) / 10} בחודש`, k:'watch' };
+  if (p.demandNote?.dir === 'up') return { t:`מכירות בעלייה — ההמלצה לפי ${Math.round(p.demandMonthly * 10) / 10} בחודש`, k:'watch' };
   if (p.lifecycle === 'dying') return { t:'מכירות צונחות', k:'watch' };
   if (p.isLimitedData && p.avgDataMonths > 0) return { t:`נתונים מ-${p.avgDataMonths} ח׳ בלבד`, k:'muted' };
   if (p.effectiveCoverMonths != null && p.effectiveCoverMonths > 12) return { t:`מלאי ל-${Math.round(p.effectiveCoverMonths)} חודשים`, k:'muted' };
@@ -42,7 +46,7 @@ export const procChip = (p) => {
 // ─── The product plan (one row per product) — used by the procurement page AND the server (weekly email) ───
 // Pure: everything it needs comes in `ctx`; the same numbers wherever it runs.
 export const computeProducts = (ctx) => {
-  const { salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {} } = ctx;
+  const { salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {} } = ctx;
   if (!salesData.length) return [];
   const map = {};
   salesData.forEach(row => {
@@ -68,6 +72,9 @@ export const computeProducts = (ctx) => {
     ? allMonthsFull
     : allMonthsFull.slice(-avgWindowMonths);
   const windowMonthSet = new Set(allMonths);
+  // Seasonality uses complete months only (never the running month) and every calendar month from the product's
+  // first sale on — a month without sales counts as 0, not as "no data".
+  const fullMonthSet = new Set(allMonthsFull);
   // ── ABC on the SAME window as the averages ──
   // Previously ABC used all-time revenue while averages used the window, so a
   // product that was big two years ago and has since faded stayed an "A".
@@ -189,27 +196,27 @@ export const computeProducts = (ctx) => {
     const coverageMonths = (currentStock!==null&&avgMonthly>0)?currentStock/avgMonthly:null;
     const coverageDays   = (currentStock!==null&&avgDaily>0)?Math.round(currentStock/avgDaily):null;
     // ── Seasonality index — average per calendar month vs overall annual average ──
+    const firstFullIdx = allMonthsFull.findIndex(m => (p.monthlyData[m]||0) > 0);
+    const seasonMonths = firstFullIdx === -1 ? [] : allMonthsFull.slice(firstFullIdx);
     const monthlyAvgs = MONTH_ABBR.map(mName => {
-      const vals = Object.entries(p.monthlyData).filter(([d])=>d.startsWith(mName+'-')).map(([,v])=>v);
+      const vals = seasonMonths.filter(d => d.startsWith(mName+'-')).map(d => p.monthlyData[d] || 0);
       return vals.length ? vals.reduce((a,b)=>a+b,0)/vals.length : 0;
     });
     const monthlyByYear = MONTH_ABBR.map(mName => {
       const yearMap = {};
-      Object.entries(p.monthlyData).forEach(([date, qty]) => {
-        if (!date) return;
+      seasonMonths.forEach(date => {
         const hyphenIdx = date.indexOf('-');
-        if (hyphenIdx === -1) return;
-        if (date.slice(0, hyphenIdx) !== mName) return;
+        if (hyphenIdx === -1 || date.slice(0, hyphenIdx) !== mName) return;
         const yrRaw = date.slice(hyphenIdx + 1);
         const year = yrRaw.length <= 2 ? '20' + yrRaw.padStart(2,'0') : yrRaw;
-        yearMap[year] = (yearMap[year]||0) + qty;
+        yearMap[year] = (yearMap[year]||0) + (p.monthlyData[date] || 0);
       });
       return Object.entries(yearMap).map(([year, qty]) => ({ year, qty })).sort((a,b) => a.year.localeCompare(b.year));
     });
     const annualAvg = monthlyAvgs.reduce((a,b)=>a+b,0)/12 || 1;
     // Only trust the seasonal index with 2+ years and 6+ distinct months.
     const monthsWithData = monthlyAvgs.filter(v=>v>0).length;
-    const yearsOfData = new Set(monthlyByYear.flat().map(y=>y.year)).size;
+    const yearsOfData = seasonMonths.length / 12;
     const seasonalityReliable = yearsOfData >= 2 && monthsWithData >= 6;
     const seasonalityIdx = monthlyAvgs.map(v => +(v/annualAvg).toFixed(2));
     // ── Forecast next month ──
@@ -232,6 +239,23 @@ export const computeProducts = (ctx) => {
     const xyz = cv <= 0.5 ? 'X' : cv <= 1.0 ? 'Y' : 'Z';
     const abcXyz = (p.abc||'C') + xyz;
 
+    // ── Demand used for the plan ──
+    // The 12-month average reacts slowly. When the last 3 months moved far from it (below 60% or above 160%),
+    // the plan uses the middle between the two — unless the drop comes from months the product was out of stock.
+    const last3Keys = allMonths.slice(-3);
+    const last3Avg = last3Keys.reduce((a,m)=>a+(p.monthlyData[m]||0),0) / Math.max(1, last3Keys.length);
+    const last3Out = last3Keys.some(m => outMonthKeys.has(m));
+    let demandMonthly = avgMonthly, demandNote = null;
+    if (avgMonthly > 0 && avgDataMonths >= 6 && last3Keys.length === 3) {
+      if (last3Avg < avgMonthly * 0.6 && !last3Out) { demandMonthly = (avgMonthly + last3Avg) / 2; demandNote = { dir: 'down', last3: last3Avg }; }
+      else if (last3Avg > avgMonthly * 1.6) { demandMonthly = (avgMonthly + last3Avg) / 2; demandNote = { dir: 'up', last3: last3Avg }; }
+    }
+    // Used in production too (raw materials): what really left the stock, from the nightly stock snapshots.
+    // Applied once the snapshots cover 60+ days and the outflow is well above what was sold.
+    const usage = usageBySku[p.sku] || null;
+    const usageApplied = !!(usage && usage.days >= 60 && usage.perMonth > Math.max(demandMonthly, 0.1) * 1.3);
+    if (usageApplied) { demandMonthly = usage.perMonth; demandNote = { dir: 'usage', perMonth: usage.perMonth }; }
+
     // ── Effective lead time: per-supplier override if set, else the global slider ──
     const lf = leadFor(supplier);
     const effectiveLeadTime = lf.months;
@@ -245,14 +269,26 @@ export const computeProducts = (ctx) => {
     // ── Incoming orders (already on the way) ──
     const incomingQty = incomingMap[key] ?? incomingMap[p.sku] ?? incomingMap[p.name] ?? 0;
     const overdue = overdueByProduct[key] ?? overdueByProduct[p.sku] ?? overdueByProduct[p.name] ?? null;
-    const effectiveStock = (currentStock??0) + incomingQty;
-    const effectiveCoverDays = (currentStock!==null && avgDaily > 0) ? Math.round(effectiveStock / avgDaily) : null;
-    const effectiveCoverMonths = (currentStock!==null && avgMonthly > 0) ? effectiveStock / avgMonthly : null;
+    // A negative balance in Priority is a bookkeeping gap (a sale before its receipt was entered, a count not
+    // reported) — not a real shortage to buy back. The plan counts it as 0 and the product is flagged.
+    const negativeStock = currentStock != null && currentStock < 0 ? currentStock : null;
+    const stockForPlan = currentStock != null ? Math.max(0, currentStock) : 0;
+    const effectiveStock = stockForPlan + incomingQty;
+    const demandDaily = demandMonthly / 30;
+    const effectiveCoverDays = (currentStock!==null && demandDaily > 0) ? Math.round(effectiveStock / demandDaily) : null;
+    const effectiveCoverMonths = (currentStock!==null && demandMonthly > 0) ? effectiveStock / demandMonthly : null;
 
     // ── Suggested order (shared with the what-if scenario) ──
     const moq = moqMap[key] ?? moqMap[p.sku] ?? moqMap[p.name] ?? null;
-    const orderBlocked = orderBlockOf(orderBlock, p.sku || key, supplier);
-    const plan = calcOrderPlan({ avgMonthly, stdDev, abc:p.abc, leadTime:effectiveLeadTime, leadTimeStd: lf.std, monthsToStock, seasonalityIdx, seasonalityReliable, nextMonIdx, effectiveStock, minStock, moq, pack: packSize || 1 });
+    let orderBlocked = orderBlockOf(orderBlock, p.sku || key, supplier);
+    // Made to order, recognised on its own (the person can still mark it "ממשיכים להזמין"):
+    // own production — Priority's stock is not updated for it (production isn't reported), so there is
+    // nothing to plan from — and custom-size items ("במידות", "באורך 0000") that never sit in stock.
+    const mark = orderBlock?.products?.[p.sku || key] || null;
+    const customSize = /במידות|באורך\s*0{3,}|\b0{4}\s*מ"?מ/.test(String(p.name || ''));
+    const mtoAuto = !orderBlocked && mark !== 'keep' && (currentStock == null || currentStock <= 0) && (ownMade || customSize) ? (ownMade ? 'own' : 'size') : null;
+    if (mtoAuto) orderBlocked = 'mto';
+    const plan = calcOrderPlan({ avgMonthly: demandMonthly, stdDev, abc:p.abc, leadTime:effectiveLeadTime, leadTimeStd: lf.std, monthsToStock, seasonalityIdx, seasonalityReliable, nextMonIdx, effectiveStock, minStock, moq, pack: packSize || 1 });
     const { suggestedOrderRaw, suggestedOrderFlat, safetyStock, projectedDemand, serviceLevel, seasonalApplied } = plan;
     const suggestedOrder = orderBlocked ? 0 : plan.suggestedOrder; // not ordered any more → no recommendation
     const orderCost = (suggestedOrder>0&&unitCost)?suggestedOrder*unitCost:null;
@@ -265,7 +301,7 @@ export const computeProducts = (ctx) => {
     const riskOf = (stock, covM) => stock<=0 ? 'critical'
       : covM < effectiveLeadTime ? 'critical'
       : (minStock ? stock < minStock : covM < monthsToStock) ? 'low' : 'ok';
-    const physicalRisk = currentStock!==null ? riskOf(currentStock, coverageMonths ?? (currentStock>0?Infinity:0)) : 'unknown';
+    const physicalRisk = currentStock!==null ? riskOf(stockForPlan, demandMonthly > 0 ? stockForPlan / demandMonthly : (stockForPlan>0?Infinity:0)) : 'unknown';
     const risk = currentStock!==null ? riskOf(effectiveStock, effectiveCoverMonths ?? (effectiveStock>0?Infinity:0)) : 'unknown';
     const shortNowCoveredByPO = incomingQty>0 && (physicalRisk==='critical'||physicalRisk==='low') && physicalRisk!==risk;
 
@@ -285,7 +321,8 @@ export const computeProducts = (ctx) => {
     );
 
     const out = { ...p, key, avgMonthly, avgDataMonths, isLimitedData, windowMonths: allMonths.length, avgDaily, sparkline, trendSeries, trend, forecastNext, seasonalFactor, seasonalityReliable, seasonalityIdx, monthlyAvgs, cv, stdDev, xyz, abcXyz, safetyStock, serviceLevel, projectedDemand, seasonalApplied, suggestedOrderFlat, lifecycle, currentStock, unitCost, unitCostOriginal, costConverted, costCurrencyBlocked, priceChangePct, prevPrice, priceChangedAt, minStock, supplier, currency, moq, effectiveLeadTime, leadTimeOverridden, leadTimeSource, leadTimeStd: lf.std, nextMonIdx, coverageMonths, coverageDays, incomingQty, overdue, effectiveStock, effectiveCoverDays, effectiveCoverMonths, suggestedOrder, suggestedOrderRaw, orderCost, orderCostOriginal, packSize, packSource, packUnit, risk, physicalRisk, shortNowCoveredByPO, riskScore };
-    out.orderBlocked = orderBlocked; out.orderMark = orderBlock?.products?.[p.sku || key] || null;
+    out.orderBlocked = orderBlocked; out.orderMark = mark; out.mtoAuto = mtoAuto;
+    out.demandMonthly = demandMonthly; out.demandNote = demandNote; out.last3Avg = last3Avg; out.usage = usage; out.usageApplied = usageApplied; out.negativeStock = negativeStock;
     if (p.inactive) { out.suggestedOrder = 0; out.orderCost = 0; out.orderBlocked = out.orderBlocked || 'inactive'; }
     out.status = procStatus(out);
     out.statusRank = { now:0, soon:1, watch:2, unknown:3, ok:4, stopped:5 }[out.status];
@@ -305,7 +342,9 @@ export const computeProducts = (ctx) => {
 };
 
 // Open purchase orders with ₪ value, PO-vs-catalog price and lateness.
-export const enrichOrders = ({ openOrders = [], currencyMap = {}, exchangeRates = {}, costMap = {} }) => openOrders.map(o => {
+// leadFor (optional): an order without a delivery date in Priority gets an estimate — the day it was sent
+// (else ordered) + the supplier's lead time — marked as estimated; it counts as late 30 days after that.
+export const enrichOrders = ({ openOrders = [], currencyMap = {}, exchangeRates = {}, costMap = {}, leadFor = null }) => openOrders.map(o => {
   const currency = currencyMap[o.productKey]??currencyMap[o.productName]??null;
   const isForeign = currency && currency!=='ILS';
   const rate = !isForeign ? 1 : (exchangeRates?.[currency]>0 ? exchangeRates[currency] : null);
@@ -315,11 +354,20 @@ export const enrichOrders = ({ openOrders = [], currencyMap = {}, exchangeRates 
   const unitPriceOriginal = (o.value>0 && o.orderedQty>0) ? o.value/o.orderedQty : null;
   const catalogCost = costMap[o.productKey]??costMap[o.productName]??null;
   const poPriceDiffPct = (unitPriceOriginal!=null && catalogCost>0) ? ((unitPriceOriginal-catalogCost)/catalogCost)*100 : null;
-  const expectedDt = parseFlexDate(o.expectedDate);
   const today = startOfToday();
-  const isOverdue = !!expectedDt && expectedDt < today && o.status !== 'received';
+  let expectedDt = parseFlexDate(o.expectedDate), expectedEst = '', grace = 0;
+  if (!expectedDt && leadFor) {
+    const start = parseFlexDate(o.sentDate) || parseFlexDate(o.orderDate);
+    const lf = start ? leadFor(o.supplier) : null;
+    if (lf && lf.months > 0) {
+      expectedDt = new Date(start.getTime() + Math.round(lf.months * 30) * DAY_MS);
+      expectedEst = `${String(expectedDt.getDate()).padStart(2,'0')}/${String(expectedDt.getMonth()+1).padStart(2,'0')}/${expectedDt.getFullYear()}`;
+      grace = 30;
+    }
+  }
+  const isOverdue = !!expectedDt && (today - expectedDt) / DAY_MS > grace && o.status !== 'received';
   const daysLate = isOverdue ? Math.round((today - expectedDt)/DAY_MS) : 0;
-  return { ...o, currency, valueILS, costCurrencyBlocked, costConverted: costUsable && isForeign ? currency : null, unitPriceOriginal, catalogCost, poPriceDiffPct, isOverdue, daysLate };
+  return { ...o, currency, valueILS, costCurrencyBlocked, costConverted: costUsable && isForeign ? currency : null, unitPriceOriginal, catalogCost, poPriceDiffPct, isOverdue, daysLate, expectedEst, overdueEstimated: isOverdue && !!expectedEst };
 });
 export const overdueByProductOf = (ordersEnriched) => {
   const m = {};
@@ -336,12 +384,48 @@ export const supplierConcentrationOf = (supplierMap) => {
   Object.values(supplierMap).forEach(s => { if (!s) return; counts[s] = (counts[s]||0) + 1; totalAssigned++; });
   return { counts, totalAssigned };
 };
-// Which lead time a supplier gets: the manual setting first, then the computed one (3+ deliveries), then the global value.
-export const makeLeadFor = ({ leadStats = {}, leadTimeMap = {}, leadAddTransit = {}, leadTime }) => (sup) => {
+// Which lead time a supplier gets: the manual setting first, then the one measured from real orders
+// (PO status changed to "נשלחה" → supplier invoice; 1+ deliveries — fewer than 3 is marked as a rough figure),
+// then: an importer (buys in a foreign currency) with no measurement gets IMPORT_DEFAULT_LEAD, everyone else the global value.
+export const IMPORT_DEFAULT_LEAD = 3;
+export const makeLeadFor = ({ leadStats = {}, leadTimeMap = {}, leadAddTransit = {}, leadTime, importSuppliers = null }) => (sup) => {
   const st = sup ? leadStats[sup] : null;
-  const computedDays = st && st.n >= 3 ? st.median + (leadAddTransit[sup] ? st.transit : 0) : null;
-  const std = st && st.n >= 3 ? st.std / 30 : 0;
+  const computedDays = st && st.n >= 1 ? st.median + (leadAddTransit[sup] ? st.transit : 0) : null;
+  const std = st && st.n >= 3 ? st.std / 30 : 0; // variability needs a few deliveries to mean anything
   if (sup && leadTimeMap[sup] != null) return { months: leadTimeMap[sup], source: 'manual', std, computedDays, st };
-  if (computedDays != null) return { months: Math.max(0.25, Math.round(computedDays / 30 * 10) / 10), source: 'computed', std, computedDays, st };
+  if (computedDays != null) return { months: Math.max(0.25, Math.round(computedDays / 30 * 10) / 10), source: st.n >= 3 ? 'computed' : 'computed-few', std, computedDays, st };
+  if (sup && importSuppliers && importSuppliers.has(sup)) return { months: Math.max(leadTime, IMPORT_DEFAULT_LEAD), source: 'import-default', std: 0, computedDays: null, st };
   return { months: leadTime, source: 'global', std: 0, computedDays: null, st };
+};
+// Suppliers bought from in a foreign currency (supplier invoices) — importers.
+export const importSuppliersOf = (purchaseLines = []) => {
+  const set = new Set();
+  purchaseLines.forEach(l => { if (l.s && l.cur && l.cur !== 'ILS' && l.cur !== 'ש"ח') set.add(l.s); });
+  return set;
+};
+// What really left the stock per item between the first and the last nightly snapshot:
+// balance at the start + supplier invoices in between − balance at the end. For raw materials this
+// includes what went into production (Priority has no production reporting here). Only items with a
+// sensible balance at both ends are measured.
+export const usageFromSnapshots = ({ stockHistory, purchaseLines = [], salesLines = [] } = {}) => {
+  const days = (stockHistory?.days || []).slice().sort((a, b) => a.d < b.d ? -1 : 1);
+  if (days.length < 2) return {};
+  const d0 = days[0].d, d1 = days[days.length - 1].d;
+  const span = Math.round((Date.parse(d1) - Date.parse(d0)) / 86400000);
+  if (span < 14) return {};
+  const start = { ...days[0].s }, end = {};
+  days.forEach(day => Object.assign(end, day.s));
+  const inQ = {}, soldQ = {};
+  purchaseLines.forEach(l => { if (!l.junk && l.k && l.d > d0 && l.d <= d1) inQ[l.k] = (inQ[l.k] || 0) + (l.q || 0); });
+  salesLines.forEach(l => { if (!l.x && l.k && l.d > d0 && l.d <= d1) soldQ[l.k] = (soldQ[l.k] || 0) + (l.q || 0); });
+  const out = {};
+  Object.keys(start).forEach(k => {
+    const s0 = start[k], s1 = end[k];
+    if (!(s0 >= 0) || !(s1 >= 0)) return;
+    const outflow = s0 + (inQ[k] || 0) - s1;
+    if (!(outflow > 0)) return;
+    out[k] = { days: span, from: d0, to: d1, outflow: Math.round(outflow * 100) / 100, sold: Math.round((soldQ[k] || 0) * 100) / 100,
+      perMonth: Math.round(outflow / span * 30 * 10) / 10 };
+  });
+  return out;
 };
