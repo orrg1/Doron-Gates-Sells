@@ -246,7 +246,8 @@ export const computeProducts = (ctx) => {
     const last3Avg = last3Keys.reduce((a,m)=>a+(p.monthlyData[m]||0),0) / Math.max(1, last3Keys.length);
     const last3Out = last3Keys.some(m => outMonthKeys.has(m));
     let demandMonthly = avgMonthly, demandNote = null;
-    if (avgMonthly > 0 && avgDataMonths >= 6 && last3Keys.length === 3) {
+    // (only for products selling 2+ a month that aren't irregular (Z) — for slow or erratic ones 3 quiet months are just noise)
+    if (avgMonthly >= 2 && xyz !== 'Z' && avgDataMonths >= 6 && last3Keys.length === 3) {
       if (last3Avg < avgMonthly * 0.6 && !last3Out) { demandMonthly = (avgMonthly + last3Avg) / 2; demandNote = { dir: 'down', last3: last3Avg }; }
       else if (last3Avg > avgMonthly * 1.6) { demandMonthly = (avgMonthly + last3Avg) / 2; demandNote = { dir: 'up', last3: last3Avg }; }
     }
