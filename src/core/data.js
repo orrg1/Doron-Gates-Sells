@@ -42,7 +42,8 @@ export const monthsDiff = (a, b) => {
 export const parsePriorityOrders = (rows) => {
   if (!rows.length) return [];
   const norm = s => (s||'').toString().trim();
-  const headers = Object.keys(rows[0]).map(norm);
+  const rawKeys = [...new Set(rows.flatMap(r => Object.keys(r)))];
+  const headers = rawKeys.map(norm);
 
   // Detect columns — exact match first, then partial (avoids "ת. הזמנה" matching "הזמנה")
   const findCol = (...variants) => {
@@ -83,7 +84,8 @@ export const parsePriorityOrders = (rows) => {
 
   const result = [];
   rows.forEach(row => {
-    const vals = Object.values(row).map(v => norm(String(v)));
+    // read each value by its column name (rows may not all list the same keys in the same order)
+    const vals = rawKeys.map(k => norm(String(row[k] ?? '')));
     const sku  = colSKU  !== -1 ? vals[colSKU]  : '';
     const name = colName !== -1 ? vals[colName] : '';
     if (!sku && !name) return;
@@ -428,6 +430,31 @@ export const applyCardNames = (lines, names = {}, extra = {}) => {
     const orig = l.ln != null ? l.ln : l.n;
     if (l.n === card && (l.ln == null || l.ln === card)) return l;
     return orig && orig !== card ? { ...l, n: card, ln: orig } : { ...l, n: card };
+  });
+};
+// ── customers by number ──
+// Every line gets the customer's name from the Priority card (by customer number), so a renamed customer stays
+// one customer and two cards with the same name stay two ("שם (מספר)"). Walk-in sales ("לקוח מזדמן") carry
+// a different name on each invoice — they become one customer, flagged walkin, and stay out of the
+// customer alerts (left, stopped buying, due to reorder, new customers). Their money stays in every total.
+export const WALKIN_NAME = 'לקוח מזדמן';
+const WALKIN_RE = /^\s*לקוח\s+מזדמן/;
+export const isWalkinCard = (card) => !!(card && WALKIN_RE.test(String(card.name || '')));
+export const applyCustomerNames = (lines, cards = {}) => {
+  if (!Array.isArray(lines) || !lines.length) return lines || [];
+  const latest = {}; // cid → name on its latest invoice (no card yet)
+  lines.forEach(l => { if (l.cid && l.c && (!latest[l.cid] || l.d > latest[l.cid].d)) latest[l.cid] = { d: l.d, c: l.c }; });
+  const nameOf = {};
+  Object.keys(latest).forEach(cid => { nameOf[cid] = String(cards?.[cid]?.name || latest[cid].c).trim(); });
+  const cidsByName = {};
+  Object.entries(nameOf).forEach(([cid, n]) => { (cidsByName[n] ||= []).push(cid); });
+  const walkin = new Set(Object.keys(nameOf).filter(cid => isWalkinCard(cards?.[cid]) || WALKIN_RE.test(nameOf[cid])));
+  return lines.map(l => {
+    if (!l.cid) return l;
+    if (walkin.has(l.cid)) return l.c === WALKIN_NAME && l.walkin ? l : { ...l, c: WALKIN_NAME, cn: l.c, walkin: true };
+    const n = nameOf[l.cid];
+    const shown = cidsByName[n]?.length > 1 ? `${n} (${l.cid})` : n;
+    return shown && shown !== l.c ? { ...l, c: shown, cn: l.c } : l;
   });
 };
 // The text someone added on the invoice line, beyond the product's card name ("הוחזר"), or ''.
@@ -1031,7 +1058,7 @@ export const regularPairs = (lines = [], { now = Date.now(), minMonths = 4 } = {
   const today = iso(now), yearAgo = iso(now - 365 * 86400000), lookFrom = iso(now - 730 * 86400000);
   const pairs = {}, custLast = {};
   lines.forEach(l => {
-    if (l.x || !l.k || !(l.q > 0) || l.d < lookFrom || l.d > today) return;
+    if (l.x || l.walkin || !l.k || !(l.q > 0) || l.d < lookFrom || l.d > today) return;
     const ck = l.cid || l.c; if (!ck) return;
     if (!custLast[ck] || l.d > custLast[ck]) custLast[ck] = l.d;
     const p = (pairs[ck + '|' + l.k] ||= { cid: l.cid, c: l.c, k: l.k, n: l.n, days: new Set(), lines: [] });
@@ -1086,7 +1113,7 @@ export const salesOverview = (lines = [], { now = Date.now() } = {}) => {
   const weekStart = (d) => { const t = new Date(d + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() - t.getUTCDay()); return t.toISOString().slice(0, 10); };
   const w12 = weekStart(iso(now - 11 * 7 * DAY));
   for (const l of lines) {
-    const ck = l.cid || l.c;
+    const ck = l.walkin ? '' : (l.cid || l.c); // walk-in sales are not a customer of their own
     if (ck && l.v > 0 && (!firstBuy[ck] || l.d < firstBuy[ck])) firstBuy[ck] = l.d;
     if (ck && l.d >= mStart && l.d <= today && l.v > 0) monthCust.add(ck);
     const y = Number(l.d.slice(0, 4));

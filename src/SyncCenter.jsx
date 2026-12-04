@@ -439,6 +439,7 @@ export default function SyncCenter({ open, onClose, sync, isDarkMode }) {
             <ul className={`text-sm space-y-2 ${muted}`}>
               <li><b className={strong}>כל לילה ב-22:00 — סנכרון לילי:</b> מלאי, הזמנות רכש פתוחות, חשבוניות מכירה וספק של 3 הימים האחרונים (ומה שלא סונכרן מאז הסנכרון התקין האחרון), לקוחות חדשים · ~{fmtN(estimateRows(NIGHTLY_PARTS, status))} שורות</li>
               <li><b className={strong}>מוצאי שבת ב-22:00 — סנכרון שבועי:</b> כרטיסי פריטים, כל הלקוחות והמחירונים, הזמנות פתוחות, וחשבוניות {OVERLAP_DAYS} יום אחורה (זיכויים, ביטולים ותיקונים מאוחרים) · ~{fmtN(estimateRows(WEEKLY_PARTS, status))} שורות</li>
+              <li><b className={strong}>מוצאי השבת הראשונה בחודש — בנוסף:</b> בדיקת חשבוניות מכירה שבוטלו בשנה האחרונה והורדתן מהאתר · ~{fmtN(estimateRows({ cancelled: true }, status))} שורות</li>
               <li><b className={strong}>כל בוקר ב-07:30</b> — תזכורת במייל: מוצרים להזמין ומה להביא מגדיש{alertsOn ? '' : ' (כבויה)'}; ואם הנתונים לא עודכנו יותר מיום — מייל על כך.</li>
               <li><b className={strong}>יום ראשון ב-07:00</b> — סיכום שבועי במייל.</li>
               <li><b className={strong}>דוח המשלוחים מהמשלח</b> — נקלט מהמייל אוטומטית{mail?.at ? ` · בדיקה אחרונה ${ago(mail.at)}` : ''}{st.shipMailLast?.at ? ` · קובץ אחרון נקלט ${ago(st.shipMailLast.at)}` : ''}.</li>

@@ -247,8 +247,10 @@ async function pullOpenPOs(forms, query) {
       const pack = inv > 0 && tx > 0 && Math.abs(inv / tx - 1) > 1e-6 ? inv / tx : 1;
       const q = Math.round(qb * pack * 1000) / 1000;
       lines.push({ 'הזמנה': r[s.ord], 'מק"ט': l[s.sku], 'תאור מוצר': s.des ? l[s.des] : '', 'יתרה לאספקה': q,
-        'שווי יתרה': s.price ? qb * numv(l[s.price]) : '', ...(pack !== 1 ? { 'יחידות באריזה': Math.round(pack * 1000) / 1000, 'יחידת רכש': s.txUnit ? l[s.txUnit] || '' : '' } : {}), 'ת. הזמנה': dmy(r[s.date]), 'ת. אספקה': s.due ? dmy(l[s.due]) : '',
-        'שם ספק': s.sup ? r[s.sup] : '', 'סטטוס הזמנה': m.status, 'ת. שליחה': m.sent ? dmy(m.sent) : '' });
+        'שווי יתרה': s.price ? qb * numv(l[s.price]) : '', 'ת. הזמנה': dmy(r[s.date]), 'ת. אספקה': s.due ? dmy(l[s.due]) : '',
+        'שם ספק': s.sup ? r[s.sup] : '', 'סטטוס הזמנה': m.status, 'ת. שליחה': m.sent ? dmy(m.sent) : '',
+        // same columns on every line (the parser reads the column order from the first line)
+        'יחידות באריזה': pack !== 1 ? Math.round(pack * 1000) / 1000 : '', 'יחידת רכש': pack !== 1 && s.txUnit ? l[s.txUnit] || '' : '' });
     }
   }
   return { lines, meta };
@@ -309,9 +311,11 @@ async function pullPurchaseWindow(forms, query, [a, b]) {
   const q = need(it.fields, F.quant, 'כמות', it.name), price = pick(it.fields, F.linePrice), tot = pick(it.fields, F.lineTotal);
   const lcur = pick(it.fields, F.lineCur), ord = pick(it.fields, F.ordName);
   const qInv = pick(it.fields, F.invQuant), qTx = pick(it.fields, F.txQuant), txUnit = pick(it.fields, F.txUnit);
+  // the exchange rate lives on the line (YINVOICEITEMS.EXCH) — the header has none
+  const lexch = pick(it.fields, F.lineExch);
   const rows = await query(form, {
     select: sel(iv, date, sup, cur, rate, deb, st), filter: `${date} ge ${a} and ${date} lt ${b}${finalFilter(f)}`, orderby: iv,
-    expand: `${it.name}($select=${sel(sku, des, q, price, tot, lcur, ord, qInv, qTx, txUnit)})`,
+    expand: `${it.name}($select=${sel(sku, des, q, price, tot, lcur, ord, qInv, qTx, txUnit, lexch)})`,
   });
   const out = [];
   for (const r of rows) {
@@ -323,11 +327,34 @@ async function pullPurchaseWindow(forms, query, [a, b]) {
       const qty = pack !== 1 ? invq : txq;
       const unitPrice = price ? numv(l[price]) / pack : 0;
       out.push([dmy(r[date]), r[iv], r[sup], l[sku], des ? l[des] : '', qty, Math.round(unitPrice * 10000) / 10000,
-        (lcur && l[lcur]) || (cur ? r[cur] : '') || '', tot ? numv(l[tot]) : 0, rate ? numv(r[rate]) || '' : '',
+        (lcur && l[lcur]) || (cur ? r[cur] : '') || '', tot ? numv(l[tot]) : 0, (lexch && numv(l[lexch])) || (rate ? numv(r[rate]) || '' : ''),
         ord ? l[ord] || '' : '', '', deb ? r[deb] || '' : '', '', pack !== 1 ? Math.round(pack * 1000) / 1000 : '', pack !== 1 && txUnit ? l[txUnit] || '' : '']);
     }
   }
   return { rows: out };
+}
+
+// ── 6. sales invoices cancelled in the last year (numbers only) ──
+// A sync re-reads only recent days, so an invoice cancelled months after it was issued would stay on the site.
+// This light pull (invoice numbers only) lets the final step drop those lines.
+export const CANCEL_DAYS = 365;
+async function pullCancelled(forms, query, since) {
+  const ivs = [], notes = [];
+  for (const form of SALES_FORMS) {
+    let d;
+    try { d = describe(forms, form); } catch (e) { if (OPTIONAL_SALES[form]) continue; throw e; }
+    const f = d.fields;
+    const iv = need(f, F.ivNum, 'חשבונית', form), date = need(f, F.ivDate, 'תאריך', form), st = pick(f, F.docStatus);
+    if (!st) { notes.push(`${form}: אין שדה סטטוס — ביטולים לא נבדקו`); continue; }
+    try {
+      const rows = await query(form, { select: sel(iv), filter: `${date} ge ${since}T00:00:00Z and ${st} eq 'מבוטלת'`, orderby: iv });
+      rows.forEach(r => { if (r[iv]) ivs.push(String(r[iv])); });
+    } catch (e) {
+      if (OPTIONAL_SALES[form] && NOT_OPEN.test(e.message || '')) continue;
+      throw e;
+    }
+  }
+  return { ivs, since, notes };
 }
 
 // ── plan: which steps a sync needs ──
@@ -353,16 +380,19 @@ export const SYNC_PARTS = {
   poOpen:    { label: 'הזמנות רכש פתוחות', desc: 'מה הוזמן מספקים ועוד לא הגיע', est: 500 },
   sales:     { label: 'חשבוניות מכירה', desc: 'מה נמכר, למי ומתי', windowed: true, perDay: 160 },
   purch:     { label: 'חשבוניות ספק והזמנות רכש', desc: 'קניות, מחירי קניה, ותאריכי שליחה ואספקה של הזמנות', windowed: true, perDay: 20 },
+  cancelled: { label: 'חשבוניות שבוטלו', desc: 'חשבוניות מכירה שבוטלו בשנה האחרונה (גם אחרי שנמשכו) — יורדות מהאתר. רץ אוטומטית פעם בחודש', est: 700 },
 };
 export const PART_IDS = Object.keys(SYNC_PARTS);
 // The schedules (server): every night a light sync; Saturday night (מוצאי שבת) the weekly one.
 export const QUICK_PARTS = { stock: true, poOpen: true, sales: 3, purch: 3 };
 export const NIGHTLY_PARTS = { ...QUICK_PARTS, newCustomers: 7 };
 export const WEEKLY_PARTS = { items: true, customers: true, poOpen: true, sales: OVERLAP_DAYS, purch: OVERLAP_DAYS };
+// the first weekly sync of the month also checks for invoices cancelled late
+export const MONTHLY_PARTS = { ...WEEKLY_PARTS, cancelled: true };
 export const MAX_GAP_DAYS = 120; // a failed stretch longer than this needs a full sync
 // The step a part's id belongs to (for "last updated" per part)
 export const partOfStep = (id) => id === 'items' ? 'items' : id === 'stock' ? 'stock' : id.startsWith('customers') ? 'customers'
-  : id === 'po-open' ? 'poOpen' : id.startsWith('sales:') ? 'sales' : (id.startsWith('purch:') || id.startsWith('po:')) ? 'purch' : 'other';
+  : id === 'po-open' ? 'poOpen' : id === 'cancelled' ? 'cancelled' : id.startsWith('sales:') ? 'sales' : (id.startsWith('purch:') || id.startsWith('po:')) ? 'purch' : 'other';
 
 // parts: { stock?, items?, customers?, newCustomers?: days, poOpen?, sales?: days | 'full', purch?: days | 'full' }
 // through: prioritySyncThrough — invoices are always read from the last good sync on (a failed night is caught up),
@@ -374,6 +404,7 @@ export const planParts = ({ parts = {}, through = {}, has = {}, months = FULL_MO
   if (parts.customers) steps.push({ id: 'customers' });
   else if (parts.newCustomers) steps.push({ id: 'customers-new', since: isoDaysAgo(Number(parts.newCustomers) || 7, now) });
   if (parts.poOpen) steps.push({ id: 'po-open' });
+  if (parts.cancelled) steps.push({ id: 'cancelled', since: isoDaysAgo(CANCEL_DAYS, now) });
   const since = {}, gaps = {};
   const sinceOf = (want, slot, dataset) => {
     if (want === 'full' || !has[dataset] || !through[slot]) return null;
@@ -407,6 +438,7 @@ export async function runStep(step, { forms, query }) {
   if (step.id === 'customers') return pullCustomers(forms, query, { priceLists: true });
   if (step.id === 'customers-new') return pullCustomers(forms, query, { since: step.since });
   if (step.id === 'po-open') return pullOpenPOs(forms, query);
+  if (step.id === 'cancelled') return pullCancelled(forms, query, step.since);
   if (step.id.startsWith('po:')) return pullPoWindow(forms, query, step.w);
   if (step.id.startsWith('purch:')) return pullPurchaseWindow(forms, query, step.w);
   if (step.id.startsWith('sales:')) {
@@ -549,6 +581,23 @@ export function finalizeSync({ prev, payloads, failed = {}, since = {}, sSince, 
     through.purchaseLines = today;
     log.push(`חשבוניות ספק: ${parsed.length.toLocaleString()} שורות`);
   } else if (anyFailed('purch:')) log.push('חשבוניות ספק לא עודכנו — חלק מהחודשים נכשלו.');
+
+  // invoices cancelled in Priority after they were pulled → their lines leave the site
+  const cx = payloads.cancelled;
+  if (cx && !failed.cancelled) {
+    const gone = new Set(cx.ivs || []);
+    const base = outSets.procSalesLines || D.procSalesLines;
+    if (Array.isArray(base) && gone.size) {
+      const kept = base.filter(l => !gone.has(l.inv));
+      const removed = base.length - kept.length;
+      if (removed) {
+        const invs = [...new Set(base.filter(l => gone.has(l.inv)).map(l => l.inv))];
+        outSets.procSalesLines = kept;
+        log.push(`חשבוניות שבוטלו בפריוריטי והורדו מהאתר: ${invs.length} (${removed} שורות) — ${invs.slice(0, 8).join(', ')}${invs.length > 8 ? '…' : ''}`);
+      } else log.push(`חשבוניות שבוטלו: ${gone.size.toLocaleString()} בשנה האחרונה — אף אחת לא נשארה באתר`);
+    }
+    (cx.notes || []).forEach(n => log.push(n));
+  } else if (failed.cancelled) log.push(`בדיקת חשבוניות שבוטלו נכשלה: ${failed.cancelled}`);
 
   outState.procFilesMeta = filesMeta;
   outState.prioritySyncThrough = through;

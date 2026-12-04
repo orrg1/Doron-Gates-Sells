@@ -37,7 +37,8 @@ var getDateVal = (s) => {
 var parsePriorityOrders = (rows) => {
   if (!rows.length) return [];
   const norm = (s) => (s || "").toString().trim();
-  const headers = Object.keys(rows[0]).map(norm);
+  const rawKeys = [...new Set(rows.flatMap((r) => Object.keys(r)))];
+  const headers = rawKeys.map(norm);
   const findCol = (...variants) => {
     for (const v of variants) {
       const idx = headers.findIndex((h) => h === v);
@@ -71,7 +72,7 @@ var parsePriorityOrders = (rows) => {
   };
   const result = [];
   rows.forEach((row) => {
-    const vals = Object.values(row).map((v) => norm(String(v)));
+    const vals = rawKeys.map((k) => norm(String(row[k] ?? "")));
     const sku = colSKU !== -1 ? vals[colSKU] : "";
     const name = colName !== -1 ? vals[colName] : "";
     if (!sku && !name) return;
@@ -1265,12 +1266,14 @@ async function pullOpenPOs(forms, query) {
         "\u05EA\u05D0\u05D5\u05E8 \u05DE\u05D5\u05E6\u05E8": s.des ? l[s.des] : "",
         "\u05D9\u05EA\u05E8\u05D4 \u05DC\u05D0\u05E1\u05E4\u05E7\u05D4": q,
         "\u05E9\u05D5\u05D5\u05D9 \u05D9\u05EA\u05E8\u05D4": s.price ? qb * numv(l[s.price]) : "",
-        ...pack !== 1 ? { "\u05D9\u05D7\u05D9\u05D3\u05D5\u05EA \u05D1\u05D0\u05E8\u05D9\u05D6\u05D4": Math.round(pack * 1e3) / 1e3, "\u05D9\u05D7\u05D9\u05D3\u05EA \u05E8\u05DB\u05E9": s.txUnit ? l[s.txUnit] || "" : "" } : {},
         "\u05EA. \u05D4\u05D6\u05DE\u05E0\u05D4": dmy(r[s.date]),
         "\u05EA. \u05D0\u05E1\u05E4\u05E7\u05D4": s.due ? dmy(l[s.due]) : "",
         "\u05E9\u05DD \u05E1\u05E4\u05E7": s.sup ? r[s.sup] : "",
         "\u05E1\u05D8\u05D8\u05D5\u05E1 \u05D4\u05D6\u05DE\u05E0\u05D4": m.status,
-        "\u05EA. \u05E9\u05DC\u05D9\u05D7\u05D4": m.sent ? dmy(m.sent) : ""
+        "\u05EA. \u05E9\u05DC\u05D9\u05D7\u05D4": m.sent ? dmy(m.sent) : "",
+        // same columns on every line (the parser reads the column order from the first line)
+        "\u05D9\u05D7\u05D9\u05D3\u05D5\u05EA \u05D1\u05D0\u05E8\u05D9\u05D6\u05D4": pack !== 1 ? Math.round(pack * 1e3) / 1e3 : "",
+        "\u05D9\u05D7\u05D9\u05D3\u05EA \u05E8\u05DB\u05E9": pack !== 1 && s.txUnit ? l[s.txUnit] || "" : ""
       });
     }
   }
@@ -1330,11 +1333,12 @@ async function pullPurchaseWindow(forms, query, [a, b]) {
   const q = need(it.fields, F.quant, "\u05DB\u05DE\u05D5\u05EA", it.name), price = pick(it.fields, F.linePrice), tot = pick(it.fields, F.lineTotal);
   const lcur = pick(it.fields, F.lineCur), ord = pick(it.fields, F.ordName);
   const qInv = pick(it.fields, F.invQuant), qTx = pick(it.fields, F.txQuant), txUnit = pick(it.fields, F.txUnit);
+  const lexch = pick(it.fields, F.lineExch);
   const rows = await query(form, {
     select: sel(iv, date, sup, cur, rate, deb, st),
     filter: `${date} ge ${a} and ${date} lt ${b}${finalFilter(f)}`,
     orderby: iv,
-    expand: `${it.name}($select=${sel(sku, des, q, price, tot, lcur, ord, qInv, qTx, txUnit)})`
+    expand: `${it.name}($select=${sel(sku, des, q, price, tot, lcur, ord, qInv, qTx, txUnit, lexch)})`
   });
   const out = [];
   for (const r of rows) {
@@ -1354,7 +1358,7 @@ async function pullPurchaseWindow(forms, query, [a, b]) {
         Math.round(unitPrice * 1e4) / 1e4,
         lcur && l[lcur] || (cur ? r[cur] : "") || "",
         tot ? numv(l[tot]) : 0,
-        rate ? numv(r[rate]) || "" : "",
+        lexch && numv(l[lexch]) || (rate ? numv(r[rate]) || "" : ""),
         ord ? l[ord] || "" : "",
         "",
         deb ? r[deb] || "" : "",
@@ -1365,6 +1369,35 @@ async function pullPurchaseWindow(forms, query, [a, b]) {
     }
   }
   return { rows: out };
+}
+var CANCEL_DAYS = 365;
+async function pullCancelled(forms, query, since) {
+  const ivs = [], notes = [];
+  for (const form of SALES_FORMS) {
+    let d;
+    try {
+      d = describe(forms, form);
+    } catch (e) {
+      if (OPTIONAL_SALES[form]) continue;
+      throw e;
+    }
+    const f = d.fields;
+    const iv = need(f, F.ivNum, "\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05EA", form), date = need(f, F.ivDate, "\u05EA\u05D0\u05E8\u05D9\u05DA", form), st = pick(f, F.docStatus);
+    if (!st) {
+      notes.push(`${form}: \u05D0\u05D9\u05DF \u05E9\u05D3\u05D4 \u05E1\u05D8\u05D8\u05D5\u05E1 \u2014 \u05D1\u05D9\u05D8\u05D5\u05DC\u05D9\u05DD \u05DC\u05D0 \u05E0\u05D1\u05D3\u05E7\u05D5`);
+      continue;
+    }
+    try {
+      const rows = await query(form, { select: sel(iv), filter: `${date} ge ${since}T00:00:00Z and ${st} eq '\u05DE\u05D1\u05D5\u05D8\u05DC\u05EA'`, orderby: iv });
+      rows.forEach((r) => {
+        if (r[iv]) ivs.push(String(r[iv]));
+      });
+    } catch (e) {
+      if (OPTIONAL_SALES[form] && NOT_OPEN.test(e.message || "")) continue;
+      throw e;
+    }
+  }
+  return { ivs, since, notes };
 }
 var planSteps = ({ since = {}, poFull = false, now = Date.now(), months = FULL_MONTHS }) => {
   const full = isoDaysAgo(Math.round(syncMonthsOf(months) * 30.5), now);
@@ -1381,14 +1414,16 @@ var SYNC_PARTS = {
   customers: { label: "\u05DC\u05E7\u05D5\u05D7\u05D5\u05EA \u05D5\u05DE\u05D7\u05D9\u05E8\u05D5\u05E0\u05D9\u05DD", desc: "\u05DB\u05E8\u05D8\u05D9\u05E1\u05D9 \u05D4\u05DC\u05E7\u05D5\u05D7\u05D5\u05EA, \u05D5\u05D0\u05D9\u05D6\u05D4 \u05DC\u05E7\u05D5\u05D7 \u05DE\u05E9\u05D5\u05D9\u05DA \u05DC\u05D0\u05D9\u05D6\u05D4 \u05DE\u05D7\u05D9\u05E8\u05D5\u05DF", est: 5e3 },
   poOpen: { label: "\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05E8\u05DB\u05E9 \u05E4\u05EA\u05D5\u05D7\u05D5\u05EA", desc: "\u05DE\u05D4 \u05D4\u05D5\u05D6\u05DE\u05DF \u05DE\u05E1\u05E4\u05E7\u05D9\u05DD \u05D5\u05E2\u05D5\u05D3 \u05DC\u05D0 \u05D4\u05D2\u05D9\u05E2", est: 500 },
   sales: { label: "\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05DE\u05DB\u05D9\u05E8\u05D4", desc: "\u05DE\u05D4 \u05E0\u05DE\u05DB\u05E8, \u05DC\u05DE\u05D9 \u05D5\u05DE\u05EA\u05D9", windowed: true, perDay: 160 },
-  purch: { label: "\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05E1\u05E4\u05E7 \u05D5\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05E8\u05DB\u05E9", desc: "\u05E7\u05E0\u05D9\u05D5\u05EA, \u05DE\u05D7\u05D9\u05E8\u05D9 \u05E7\u05E0\u05D9\u05D4, \u05D5\u05EA\u05D0\u05E8\u05D9\u05DB\u05D9 \u05E9\u05DC\u05D9\u05D7\u05D4 \u05D5\u05D0\u05E1\u05E4\u05E7\u05D4 \u05E9\u05DC \u05D4\u05D6\u05DE\u05E0\u05D5\u05EA", windowed: true, perDay: 20 }
+  purch: { label: "\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05E1\u05E4\u05E7 \u05D5\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05E8\u05DB\u05E9", desc: "\u05E7\u05E0\u05D9\u05D5\u05EA, \u05DE\u05D7\u05D9\u05E8\u05D9 \u05E7\u05E0\u05D9\u05D4, \u05D5\u05EA\u05D0\u05E8\u05D9\u05DB\u05D9 \u05E9\u05DC\u05D9\u05D7\u05D4 \u05D5\u05D0\u05E1\u05E4\u05E7\u05D4 \u05E9\u05DC \u05D4\u05D6\u05DE\u05E0\u05D5\u05EA", windowed: true, perDay: 20 },
+  cancelled: { label: "\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05E9\u05D1\u05D5\u05D8\u05DC\u05D5", desc: "\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05DE\u05DB\u05D9\u05E8\u05D4 \u05E9\u05D1\u05D5\u05D8\u05DC\u05D5 \u05D1\u05E9\u05E0\u05D4 \u05D4\u05D0\u05D7\u05E8\u05D5\u05E0\u05D4 (\u05D2\u05DD \u05D0\u05D7\u05E8\u05D9 \u05E9\u05E0\u05DE\u05E9\u05DB\u05D5) \u2014 \u05D9\u05D5\u05E8\u05D3\u05D5\u05EA \u05DE\u05D4\u05D0\u05EA\u05E8. \u05E8\u05E5 \u05D0\u05D5\u05D8\u05D5\u05DE\u05D8\u05D9\u05EA \u05E4\u05E2\u05DD \u05D1\u05D7\u05D5\u05D3\u05E9", est: 700 }
 };
 var PART_IDS = Object.keys(SYNC_PARTS);
 var QUICK_PARTS = { stock: true, poOpen: true, sales: 3, purch: 3 };
 var NIGHTLY_PARTS = { ...QUICK_PARTS, newCustomers: 7 };
 var WEEKLY_PARTS = { items: true, customers: true, poOpen: true, sales: OVERLAP_DAYS, purch: OVERLAP_DAYS };
+var MONTHLY_PARTS = { ...WEEKLY_PARTS, cancelled: true };
 var MAX_GAP_DAYS = 120;
-var partOfStep = (id) => id === "items" ? "items" : id === "stock" ? "stock" : id.startsWith("customers") ? "customers" : id === "po-open" ? "poOpen" : id.startsWith("sales:") ? "sales" : id.startsWith("purch:") || id.startsWith("po:") ? "purch" : "other";
+var partOfStep = (id) => id === "items" ? "items" : id === "stock" ? "stock" : id.startsWith("customers") ? "customers" : id === "po-open" ? "poOpen" : id === "cancelled" ? "cancelled" : id.startsWith("sales:") ? "sales" : id.startsWith("purch:") || id.startsWith("po:") ? "purch" : "other";
 var planParts = ({ parts = {}, through = {}, has = {}, months = FULL_MONTHS, poFull = false, now = Date.now() }) => {
   const fullStart = isoDaysAgo(Math.round(syncMonthsOf(months) * 30.5), now);
   const steps = [];
@@ -1397,6 +1432,7 @@ var planParts = ({ parts = {}, through = {}, has = {}, months = FULL_MONTHS, poF
   if (parts.customers) steps.push({ id: "customers" });
   else if (parts.newCustomers) steps.push({ id: "customers-new", since: isoDaysAgo(Number(parts.newCustomers) || 7, now) });
   if (parts.poOpen) steps.push({ id: "po-open" });
+  if (parts.cancelled) steps.push({ id: "cancelled", since: isoDaysAgo(CANCEL_DAYS, now) });
   const since = {}, gaps = {};
   const sinceOf = (want, slot, dataset) => {
     if (want === "full" || !has[dataset] || !through[slot]) return null;
@@ -1432,6 +1468,7 @@ async function runStep(step, { forms, query }) {
   if (step.id === "customers") return pullCustomers(forms, query, { priceLists: true });
   if (step.id === "customers-new") return pullCustomers(forms, query, { since: step.since });
   if (step.id === "po-open") return pullOpenPOs(forms, query);
+  if (step.id === "cancelled") return pullCancelled(forms, query, step.since);
   if (step.id.startsWith("po:")) return pullPoWindow(forms, query, step.w);
   if (step.id.startsWith("purch:")) return pullPurchaseWindow(forms, query, step.w);
   if (step.id.startsWith("sales:")) {
@@ -1594,6 +1631,21 @@ function finalizeSync({ prev, payloads, failed = {}, since = {}, sSince, pSince,
     through.purchaseLines = today;
     log.push(`\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05E1\u05E4\u05E7: ${parsed.length.toLocaleString()} \u05E9\u05D5\u05E8\u05D5\u05EA`);
   } else if (anyFailed("purch:")) log.push("\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05E1\u05E4\u05E7 \u05DC\u05D0 \u05E2\u05D5\u05D3\u05DB\u05E0\u05D5 \u2014 \u05D7\u05DC\u05E7 \u05DE\u05D4\u05D7\u05D5\u05D3\u05E9\u05D9\u05DD \u05E0\u05DB\u05E9\u05DC\u05D5.");
+  const cx = payloads.cancelled;
+  if (cx && !failed.cancelled) {
+    const gone = new Set(cx.ivs || []);
+    const base = outSets.procSalesLines || D.procSalesLines;
+    if (Array.isArray(base) && gone.size) {
+      const kept = base.filter((l) => !gone.has(l.inv));
+      const removed = base.length - kept.length;
+      if (removed) {
+        const invs = [...new Set(base.filter((l) => gone.has(l.inv)).map((l) => l.inv))];
+        outSets.procSalesLines = kept;
+        log.push(`\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05E9\u05D1\u05D5\u05D8\u05DC\u05D5 \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9 \u05D5\u05D4\u05D5\u05E8\u05D3\u05D5 \u05DE\u05D4\u05D0\u05EA\u05E8: ${invs.length} (${removed} \u05E9\u05D5\u05E8\u05D5\u05EA) \u2014 ${invs.slice(0, 8).join(", ")}${invs.length > 8 ? "\u2026" : ""}`);
+      } else log.push(`\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05E9\u05D1\u05D5\u05D8\u05DC\u05D5: ${gone.size.toLocaleString()} \u05D1\u05E9\u05E0\u05D4 \u05D4\u05D0\u05D7\u05E8\u05D5\u05E0\u05D4 \u2014 \u05D0\u05E3 \u05D0\u05D7\u05EA \u05DC\u05D0 \u05E0\u05E9\u05D0\u05E8\u05D4 \u05D1\u05D0\u05EA\u05E8`);
+    }
+    (cx.notes || []).forEach((n) => log.push(n));
+  } else if (failed.cancelled) log.push(`\u05D1\u05D3\u05D9\u05E7\u05EA \u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05E9\u05D1\u05D5\u05D8\u05DC\u05D5 \u05E0\u05DB\u05E9\u05DC\u05D4: ${failed.cancelled}`);
   outState.procFilesMeta = filesMeta;
   outState.prioritySyncThrough = through;
   outState.prioritySyncAt = now;
@@ -2548,8 +2600,10 @@ var renderAlertsHtml = (a, { siteUrl }) => {
   </table></td></tr></table></body></html>`;
 };
 export {
+  CANCEL_DAYS,
   FULL_MONTHS,
   MAX_GAP_DAYS,
+  MONTHLY_PARTS,
   MissingFieldError,
   NIGHTLY_PARTS,
   OVERLAP_DAYS,

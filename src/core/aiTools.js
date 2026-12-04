@@ -58,7 +58,7 @@ const resolveProducts = (D, list) => {
   });
   return { skus: [...out], unknown };
 };
-const customerMatch = (l, q) => !q || matchesText(l.c, q) || (l.cid && norm(l.cid) === norm(q));
+const customerMatch = (l, q) => !q || matchesText(l.c, q) || (l.cn && matchesText(l.cn, q)) || (l.cid && norm(l.cid) === norm(q));
 // the customers a name points at: the exact name / customer number, else names that contain it as a phrase, else all its words
 const resolveCustomers = (D, q) => {
   if (D._cust?.[q]) return D._cust[q];

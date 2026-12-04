@@ -28,7 +28,7 @@
 // shown in the sync center); a "limit exceeded" answer stops the job at once (no retries) and pauses the
 // syncs until the 1st; a failed / missing sync, and 80% of the quota, are emailed once.
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
-import { SYNC_FORMS, syncMonthsOf, describeFromMetadata, planParts, partOfStep, NIGHTLY_PARTS, WEEKLY_PARTS, runStep, finalizeSync, MissingFieldError, OVERLAP_DAYS, buildDigest, renderDigestHtml, pickAlerts, renderAlertsHtml, pickMorningAlerts, renderMorningHtml, parseShipments, mergeShipmentFile } from 'https://raw.githubusercontent.com/orrg1/Doron-Gates-Sells/3bfb6a59fb721920d3cb196e36198ae1197c0577/supabase/functions/priority-sync/core.js'; // pinned commit of the shared core (scripts/copy-core.sh)
+import { SYNC_FORMS, syncMonthsOf, describeFromMetadata, planParts, partOfStep, NIGHTLY_PARTS, WEEKLY_PARTS, MONTHLY_PARTS, runStep, finalizeSync, MissingFieldError, OVERLAP_DAYS, buildDigest, renderDigestHtml, pickAlerts, renderAlertsHtml, pickMorningAlerts, renderMorningHtml, parseShipments, mergeShipmentFile } from 'https://raw.githubusercontent.com/orrg1/Doron-Gates-Sells/3bfb6a59fb721920d3cb196e36198ae1197c0577/supabase/functions/priority-sync/core.js'; // pinned commit of the shared core (scripts/copy-core.sh)
 
 const ROOT = (Deno.env.get('PRIORITY_ROOT') || 'https://p.priority-connect.online/odata/Priority/tabA974E.ini/gate').replace(/\/+$/, '');
 const PAT = Deno.env.get('PRIORITY_PAT') || '';
@@ -124,6 +124,28 @@ async function writeState(obj: Record<string, unknown>) {
   const rows = Object.entries(obj).map(([key, v]) => ({ key, value: typeof v === 'string' ? v : JSON.stringify(v), updated_at: now, updated_by: BY }));
   if (rows.length) { const { error } = await sb.from('app_state').upsert(rows); if (error) throw error; }
 }
+// ── exchange rates: the Bank of Israel representative rates, refreshed every night ──
+// Used for what money is worth today (stock value, open orders, the cash-flow forecast).
+// Past purchases keep the rate Priority recorded on the invoice line.
+const BOI_RATES_URL = 'https://www.boi.org.il/PublicApi/GetExchangeRates';
+async function refreshRates() {
+  const res = await fetch(BOI_RATES_URL, { headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new Error(`בנק ישראל: ${res.status}`);
+  const j = await res.json();
+  const list = j?.exchangeRates || [];
+  const prev = (await readState(['exchangeRates'])).exchangeRates || {};
+  const rates: Record<string, number> = { ...prev };
+  let date = '';
+  for (const x of list) {
+    const k = String(x.key || '').toUpperCase(), unit = Number(x.unit) || 1, v = Number(x.currentExchangeRate);
+    if (!/^[A-Z]{3}$/.test(k) || !(v > 0)) continue;
+    rates[k] = Math.round((v / unit) * 10000) / 10000;
+    if (x.lastUpdate && String(x.lastUpdate) > date) date = String(x.lastUpdate);
+  }
+  if (!(rates.USD > 0) || !(rates.EUR > 0)) throw new Error('בנק ישראל: לא התקבלו שערי דולר ואירו');
+  await writeState({ exchangeRates: rates, exchangeRatesMeta: { at: new Date().toISOString(), date: date.slice(0, 10), source: 'בנק ישראל' } });
+  return { rates: { USD: rates.USD, EUR: rates.EUR }, date };
+}
 const stagePath = (jobId: number, stepId: string) => `sync-staging/${jobId}/${stepId.replace(/[^\w.-]/g, '_')}.json.gz`;
 async function putStage(jobId: number, stepId: string, payload: unknown) {
   const up = await sb.storage.from('datasets').upload(stagePath(jobId, stepId), await gzip(JSON.stringify(payload)), { upsert: true, contentType: 'application/gzip' });
@@ -171,7 +193,7 @@ const LEGACY: Record<string, Record<string, unknown>> = {
   full: { items: true, customers: true, poOpen: true, sales: 'full', purch: 'full' },
 };
 const WEEKLY_LABEL = 'סנכרון שבועי';
-const PART_KEYS = ['stock', 'items', 'customers', 'newCustomers', 'poOpen', 'sales', 'purch'];
+const PART_KEYS = ['stock', 'items', 'customers', 'newCustomers', 'poOpen', 'sales', 'purch', 'cancelled'];
 const cleanParts = (p: any) => {
   const out: Record<string, unknown> = {};
   for (const k of PART_KEYS) {
@@ -378,7 +400,7 @@ async function tick() {
         'procurementNames', 'procurementCostHistory', 'procurementInvSlots', 'openOrders', 'procurementReceiptLog', 'procurementDraftQty', 'procFilesMeta', 'prioritySyncThrough']);
       // only the stored data this job changes is read back (a light job stays light)
       const prevSets: Record<string, unknown> = {};
-      const setsNeeded = [...(has('sales:') ? ['procSalesLines'] : []), ...(has('purch:') ? ['procPurchaseLines'] : []),
+      const setsNeeded = [...(has('sales:') || has('cancelled') ? ['procSalesLines'] : []), ...(has('purch:') ? ['procPurchaseLines'] : []),
         ...(has('po') ? ['procPoMeta'] : []), ...(has('items') || has('stock') ? ['stockHistory'] : []), ...(has('customers-new') ? ['priorityCustomers'] : [])];
       for (const k of setsNeeded) prevSets[k] = await readDataset(k);
       const res = finalizeSync({ prev: { appState: prevState, datasets: prevSets }, payloads, failed, since: job.plan.since, sSince: job.plan.sSince, pSince: job.plan.pSince, months: job.plan.months });
@@ -611,16 +633,22 @@ Deno.serve(async (req) => {
       if (hour !== 22 && !body.force) return json({ skipped: `not 22:00 in Israel (now ${hour}:00)` });
       const { data: recent } = await sb.from('sync_jobs').select('id').eq('trigger', 'nightly').gte('created_at', new Date(Date.now() - 3 * 3600_000).toISOString()).limit(1);
       if (recent && recent.length) return json({ skipped: 'nightly job already created' });
+      // today's Bank of Israel rates (best-effort; the last good rates stay if it fails)
+      try { await refreshRates(); } catch { /* keeps the previous rates */ }
       const q = await quotaInfo();
       // quota ran out this month: nothing is read until the 1st (or until the person resumes in the sync center)
       if (q.blocked) { try { await checkStale(); } catch { /* best-effort */ } return json({ skipped: `quota paused until ${q.blocked.until}` }); }
       // Saturday night (מוצאי שבת): the weekly sync — unless the quota is nearly used up
       const wd = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', weekday: 'short' }).format(new Date());
       const weekly = (wd === 'Sat' || body.weekly) && q.pct < 95;
-      const r = await createJob({ parts: weekly ? WEEKLY_PARTS : NIGHTLY_PARTS, label: weekly ? WEEKLY_LABEL : 'סנכרון לילי', trigger: 'nightly', by: 'scheduler' });
+      // the first weekly sync of the month also drops invoices cancelled after they were pulled
+      const dom = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', day: 'numeric' }).format(new Date()));
+      const monthly = weekly && dom <= 7;
+      const r = await createJob({ parts: monthly ? MONTHLY_PARTS : weekly ? WEEKLY_PARTS : NIGHTLY_PARTS, label: weekly ? WEEKLY_LABEL : 'סנכרון לילי', trigger: 'nightly', by: 'scheduler' });
       return json({ id: r.job.id, existing: r.existing, tick: await tick() });
     }
     if (action === 'tick') return json(await tick());
+    if (action === 'rates') return json(await refreshRates());
     if (action === 'alerts') return json(await runAlerts(caller));
     if (action === 'morning') {
       const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', hour12: false }).format(new Date()));

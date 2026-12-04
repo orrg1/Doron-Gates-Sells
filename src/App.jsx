@@ -13,7 +13,7 @@ import * as XLSXLib from 'xlsx';
 import { supabase, flushAll, queueDataset, subscribeStatus } from './cloud.js';
 import { fetchItemPrices, fetchCustomersByPriceList } from './itemPrices.js';
 import { OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
-import { applyCardNames, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups } from './core/data.js';
+import { applyCardNames, applyCustomerNames, WALKIN_NAME, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups } from './core/data.js';
 
 // Excel parsing ships with the site; the CDN copy (loaded later) is only a fallback.
 // Without this, uploads silently fail whenever the CDN is slow or blocked.
@@ -727,7 +727,9 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
       // the partial one when the toggle is on).
       const last2Sum = effectiveMonths.slice(-2).reduce((s,m)=>s+(c.monthly[m]||0),0);
       const isChurned = !isNew && last2Sum === 0 && months.length>0;
-      const status = isChurned ? 'churned' : isNew ? 'new' : 'active';
+      // walk-in sales (many one-time buyers under one card) — no churn / new / decline for them
+      const walkin = c.name === WALKIN_NAME;
+      const status = walkin ? 'walkin' : isChurned ? 'churned' : isNew ? 'new' : 'active';
       // Early warning, before churn: 3 straight *effective* months of decline
       // (each strictly lower than the one before, last one still >0 revenue —
       // a customer who already hit 0 belongs in "churned" above, not here).
@@ -737,7 +739,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
       // 3-calendar-month decline, not 3 non-zero months that might span
       // much longer than a quarter for an irregular buyer.
       const last3Cal = effectiveMonths.slice(-3);
-      const decliningStreak = last3Cal.length===3
+      const decliningStreak = !walkin && last3Cal.length===3
         && last3Cal.every((m,i)=> i===0 || (c.monthly[m]||0) < (c.monthly[last3Cal[i-1]]||0))
         && (c.monthly[last3Cal[2]]||0) > 0;
       return { ...c, months, totalRevenue, avgMonthly, firstMonth, lastActiveMonth, trend, status, decliningStreak };
@@ -820,14 +822,14 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
     const atRiskCount = customers.filter(c=>c.atRisk).length;
     const top1Pct = customers[0]?.revPct||0;
     const top5Pct = customers.slice(0,5).reduce((s,c)=>s+c.revPct,0);
-    return { totalRevenue, newCount, churnedCount, atRiskCount, top1Pct, top5Pct, count: customers.length };
+    return { totalRevenue, newCount, churnedCount, atRiskCount, top1Pct, top5Pct, count: customers.filter(c=>c.status!=='walkin').length };
   }, [customers]);
 
   const filtered = useMemo(() => {
     let data = customers;
     if (search) data = data.filter(c=>smartMatch(c.name, search) || smartMatch(c.city||'', search) || smartMatch(c.agent||'', search));
     if (cityFilter) data = data.filter(c => (c.city||'') === cityFilter);
-    const STATUS_LABEL = { new:'חדש', churned:'נטש', active:'פעיל' };
+    const STATUS_LABEL = { new:'חדש', churned:'נטש', active:'פעיל', walkin:'מזדמן' };
     const get = sortConfig.key==='status' ? (c => STATUS_LABEL[c.status]||'פעיל') : (c => c[sortConfig.key]);
     const mul = sortConfig.direction==='asc' ? 1 : -1;
     return [...data].sort((a,b)=>{
@@ -850,6 +852,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
   const statusBadge = (status) => {
     if (status==='new') return <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isDarkMode?'bg-blue-500/20 text-blue-300':'bg-blue-100 text-blue-700'}`}>חדש</span>;
     if (status==='churned') return <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isDarkMode?'bg-red-500/20 text-red-300':'bg-red-100 text-red-700'}`}>נטש</span>;
+    if (status==='walkin') return <span title="מכירות ללקוחות מזדמנים — לא נספר כלקוח ולא בהתראות" className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isDarkMode?'bg-slate-500/20 text-slate-300':'bg-slate-100 text-slate-600'}`}>מזדמן</span>;
     return <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isDarkMode?'bg-emerald-500/20 text-emerald-300':'bg-emerald-100 text-emerald-700'}`}>פעיל</span>;
   };
 
@@ -2642,26 +2645,20 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
   const cashFlowForecast = useMemo(() => {
     const active = ordersEnriched.filter(o => o.status !== 'received');
     const buckets = {};
-    let noDateValue = 0, noDateCount = 0;
+    let noDateValue = 0, noDateCount = 0, lateValue = 0, lateCount = 0;
+    const now = new Date(), curKey = `${now.getFullYear()}-${String(now.getMonth()).padStart(2,'0')}`;
     active.forEach(o => {
+      // a real delivery date from Priority, else the model's estimate (sent date + the supplier's
+      // measured lead time — the same date the order tables show)
       let dt = parseOrderDate(o.expectedDate);
       let estimated = false;
-      if (!dt) {
-        // Most orders don't carry a real expected-delivery date — fall back to
-        // order date + lead time (per-supplier override if set, else the
-        // global lead-time slider) as a planning estimate, clearly marked as
-        // such in the chart rather than silently treated as a real date.
-        const orderDt = parseOrderDate(o.orderDate);
-        if (orderDt) {
-          const effLeadTime = (o.supplier && leadTimeMap[o.supplier]!=null) ? leadTimeMap[o.supplier] : leadTime;
-          dt = new Date(orderDt);
-          dt.setDate(dt.getDate() + Math.round(effLeadTime*30));
-          estimated = true;
-        }
-      }
+      if (!dt && o.expectedEst) { dt = parseOrderDate(o.expectedEst); estimated = !!dt; }
       if (!dt) { noDateValue += o.valueILS||0; noDateCount++; return; } // no date to work with at all
-      const key = `${dt.getFullYear()}-${String(dt.getMonth()).padStart(2,'0')}`;
-      if (!buckets[key]) buckets[key] = { key, year:dt.getFullYear(), monthIdx:dt.getMonth(), actualValue:0, estimatedValue:0, actualCount:0, estimatedCount:0 };
+      let key = `${dt.getFullYear()}-${String(dt.getMonth()).padStart(2,'0')}`;
+      let year = dt.getFullYear(), monthIdx = dt.getMonth();
+      // the date already passed and the goods are not in yet → the payment is still ahead: count it this month
+      if (key < curKey) { key = curKey; year = now.getFullYear(); monthIdx = now.getMonth(); lateValue += o.valueILS||0; lateCount++; }
+      if (!buckets[key]) buckets[key] = { key, year, monthIdx, actualValue:0, estimatedValue:0, actualCount:0, estimatedCount:0 };
       if (estimated) { buckets[key].estimatedValue += o.valueILS||0; buckets[key].estimatedCount++; }
       else { buckets[key].actualValue += o.valueILS||0; buckets[key].actualCount++; }
     });
@@ -2678,8 +2675,8 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
       };
     });
     const anyEstimated = sorted.some(b => b.estimatedValue > 0);
-    return { data, anyEstimated, noDateValue: Math.round(noDateValue), noDateCount, totalValue: Math.round(active.reduce((s,o)=>s+(o.valueILS||0),0)) };
-  }, [ordersEnriched, leadTime, leadTimeMap]);
+    return { data, anyEstimated, noDateValue: Math.round(noDateValue), noDateCount, lateValue: Math.round(lateValue), lateCount, totalValue: Math.round(active.reduce((s,o)=>s+(o.valueILS||0),0)) };
+  }, [ordersEnriched]);
   const [aiInsightOpen, setAiInsightOpen] = useState(false);
   const [aiInsightLoading, setAiInsightLoading] = useState(false);
   const [aiInsightText, setAiInsightText] = useState('');
@@ -6354,6 +6351,7 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
                   </h4>
                   <span className={`text-xs ${isDarkMode?'text-slate-400':'text-slate-500'}`}>
                     סה"כ: <b className={isDarkMode?'text-emerald-400':'text-emerald-600'}>₪{cashFlowForecast.totalValue.toLocaleString()}</b>
+                    {cashFlowForecast.lateCount>0 && <span className="mr-2 opacity-70">· {cashFlowForecast.lateCount} שורות שמועד ההגעה שלהן עבר ועוד לא נקלטו (₪{cashFlowForecast.lateValue.toLocaleString()}) נספרות בחודש הנוכחי</span>}
                     {cashFlowForecast.noDateCount>0 && <span className="mr-2 opacity-70">· {cashFlowForecast.noDateCount} הזמנות ללא תאריך הזמנה או אספקה (₪{cashFlowForecast.noDateValue.toLocaleString()}, לא מופיעות בגרף)</span>}
                   </span>
                 </div>
@@ -6388,7 +6386,7 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
                     </div>
                     <div className={`flex items-center gap-4 mt-1 text-[11px] ${isDarkMode?'text-slate-400':'text-slate-500'}`}>
                       <span className="flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-sm" style={{background:'#3b82f6'}}/>תאריך אספקה ידוע</span>
-                      {cashFlowForecast.anyEstimated && <span className="flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-sm" style={{background:'#f59e0b', opacity:0.6}}/>מוערך מתאריך הזמנה + זמן אספקה</span>}
+                      {cashFlowForecast.anyEstimated && <span className="flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-sm" style={{background:'#f59e0b', opacity:0.6}}/>מוערך: תאריך שליחה + זמן האספקה של הספק</span>}
                     </div>
                   </>
                 ) : (
@@ -7046,7 +7044,8 @@ const SettingsModal = ({ isOpen, onClose, apiKey, onSave, isDarkMode, exchangeRa
   }, [isOpen, exchangeRates]);
 
   const handleSaveRates = () => {
-    const next = {};
+    const next = { ...(exchangeRates || {}) }; // other currencies (from the Bank of Israel) stay
+    delete next.EUR; delete next.USD;
     const eur = parseFloat(localRates.EUR); if (!isNaN(eur) && eur > 0) next.EUR = eur;
     const usd = parseFloat(localRates.USD); if (!isNaN(usd) && usd > 0) next.USD = usd;
     try { localStorage.setItem('exchangeRates', JSON.stringify(next)); } catch { /* shown below via state anyway */ }
@@ -7209,7 +7208,7 @@ const SettingsModal = ({ isOpen, onClose, apiKey, onSave, isDarkMode, exchangeRa
               <label className={`text-sm font-medium ${isDarkMode?'text-slate-200':'text-slate-700'}`}>שערי חליפין (₪ ליחידת מטבע)</label>
             </div>
             <p className={`text-xs leading-relaxed mb-3 ${isDarkMode?'text-slate-500':'text-slate-400'}`}>
-              מוצרים שהעלות שלהם ב-€ או $ לא נכללים בחישוב הרווח כשאין שער. הזן שער עדכני (מספיק לעדכן פעם בחודש) והרווח יחושב גם להם. השאר ריק כדי לא להמיר.
+              השערים מתעדכנים אוטומטית כל לילה מהשער היציג של בנק ישראל{(() => { try { const m = JSON.parse(localStorage.getItem('exchangeRatesMeta') || 'null'); return m?.date ? ` (עודכן לשער של ${m.date.split('-').reverse().join('/')})` : ''; } catch { return ''; } })()}. הם משמשים לשווי מלאי, הזמנות פתוחות ותזרים; קניות שכבר נעשו מחושבות לפי השער שנרשם בחשבונית. שינוי ידני כאן נשאר עד העדכון הבא בלילה.
             </p>
             <div className="flex gap-2 items-end">
               {[['EUR','€ יורו'],['USD','$ דולר']].map(([code,label]) => (
@@ -7461,7 +7460,8 @@ const App = ({ access = { full: true, areas: [] } }) => {
   const openProductCard = useCallback((sku) => { if (!sku) return; setProcMounted(true); setCardReq({ sku: String(sku), ts: Date.now() }); }, []);
   const reloadItemsExtra = () => { try { setCardNamesApp(JSON.parse(localStorage.getItem('procurementNames') || '{}') || {}); } catch { /* keep */ } return idbGet('procItemsExtra').then(v => { if (v && typeof v === 'object') setItemsExtraApp(v); }).catch(() => {}); };
   useEffect(() => { reloadItemsExtra(); }, []);
-  const procSalesLines = useMemo(() => applyCardNames(procSalesLinesRaw, cardNamesApp, itemsExtraApp), [procSalesLinesRaw, cardNamesApp, itemsExtraApp]);
+  // product names from the item cards; customer names from the customer cards (by number — walk-ins become one customer)
+  const procSalesLines = useMemo(() => applyCustomerNames(applyCardNames(procSalesLinesRaw, cardNamesApp, itemsExtraApp), priorityCustomers), [procSalesLinesRaw, cardNamesApp, itemsExtraApp, priorityCustomers]);
   const salesData = useMemo(() => mergeLinesIntoMonthly(salesFileData, procSalesLines, { includeExtra: true }), [salesFileData, procSalesLines]);
   const salesLinesRange = useMemo(() => linesRange(procSalesLines), [procSalesLines]);
   // Inactive products (status on the Priority item card) — out of every product-level list and analysis;
