@@ -81,7 +81,7 @@ export const runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ['
     const byCust = {};
     lines.forEach(l => { const c = (byCust[l.c] ||= { c: l.c, cid: l.cid, m: {}, tot: 0, neg: 0, days: new Set() }); const m = l.d.slice(0, 7); c.m[m] = (c.m[m] || 0) + (l.v || 0); c.tot += l.v || 0; if ((l.v || 0) < 0) c.neg += l.v; if (l.v > 0) c.days.add(l.d); });
     const custs = Object.values(byCust);
-    const firstEff = (c) => Object.keys(c.m).filter(m => eff.includes(m)).sort()[0];
+    const effSet = new Set(eff); const firstEff = (c) => Object.keys(c.m).filter(m => effSet.has(m)).sort()[0];
     const churned = custs.filter(c => { const f = firstEff(c); if (!f) return false; const isNew = eff.indexOf(f) >= eff.length - 2; return !isNew && last2.every(m => !(c.m[m] > 0)) && !(c.m[last2[0]] < 0 || c.m[last2[1]] < 0) ; });
     // of the churned, how many are irregular buyers (their usual gap between buying months is > 2 months),
     // and how many already bought again this month
@@ -104,7 +104,8 @@ export const runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ['
     const st = stoppedBuying(lines, { now }), due = dueToReorder(lines, { now });
     C.regularPairs = reg.length; C.stopped = st.length; C.due = due.length;
     // seasonal check: of the stopped pairs, how many had the same silence window last year (bought in the same months last year, then paused)
-    const lyPause = (p) => { const from = iso(Date.parse(p.last) - 365 * DAY + p.medGap * DAY), to = iso(now - 365 * DAY); return !lines.some(l => (l.cid || l.c) === (p.cid || p.c) && l.k === p.k && l.q > 0 && l.d > from && l.d <= to); };
+    const pairDays = {}; lines.forEach(l => { if (l.q > 0 && l.k) (pairDays[(l.cid || l.c) + '|' + l.k] ||= []).push(l.d); });
+    const lyPause = (p) => { const from = iso(Date.parse(p.last) - 365 * DAY + p.medGap * DAY), to = iso(now - 365 * DAY); return !(pairDays[(p.cid || p.c) + '|' + p.k] || []).some(d => d > from && d <= to); };
     C.stoppedSeasonalLike = st.filter(lyPause).length;
     C.stoppedCustomerGone = st.filter(p => !p.customerActive).length;
     C.stoppedTop = top(st.map(p => ({ c: p.c, k: p.k, n: p.n, silence: p.silence, every: p.everyDays, y: p.yearlyValue, custActive: p.customerActive, seasonal: lyPause(p) })), 10);

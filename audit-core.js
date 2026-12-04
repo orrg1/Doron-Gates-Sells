@@ -991,7 +991,8 @@ var runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ["cust", "s
       if (l.v > 0) c.days.add(l.d);
     });
     const custs = Object.values(byCust);
-    const firstEff = (c) => Object.keys(c.m).filter((m) => eff.includes(m)).sort()[0];
+    const effSet = new Set(eff);
+    const firstEff = (c) => Object.keys(c.m).filter((m) => effSet.has(m)).sort()[0];
     const churned = custs.filter((c) => {
       const f = firstEff(c);
       if (!f) return false;
@@ -1024,9 +1025,13 @@ var runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ["cust", "s
     C.regularPairs = reg.length;
     C.stopped = st.length;
     C.due = due.length;
+    const pairDays = {};
+    lines.forEach((l) => {
+      if (l.q > 0 && l.k) (pairDays[(l.cid || l.c) + "|" + l.k] ||= []).push(l.d);
+    });
     const lyPause = (p) => {
       const from = iso(Date.parse(p.last) - 365 * DAY + p.medGap * DAY), to = iso(now - 365 * DAY);
-      return !lines.some((l) => (l.cid || l.c) === (p.cid || p.c) && l.k === p.k && l.q > 0 && l.d > from && l.d <= to);
+      return !(pairDays[(p.cid || p.c) + "|" + p.k] || []).some((d) => d > from && d <= to);
     };
     C.stoppedSeasonalLike = st.filter(lyPause).length;
     C.stoppedCustomerGone = st.filter((p) => !p.customerActive).length;
