@@ -8,11 +8,13 @@
 //
 // Who calls it:
 //   • the website (signed-in, allowed user, the sync center): { action:'start', parts:{…}, label, force? } and { action:'tick' }
-//     parts = { stock, items, customers, newCustomers:days, poOpen, sales:days|'full', purch:days|'full' } (core SYNC_PARTS);
+//     parts = { stock, items, customers, newCustomers:days, poOpen, sales:days|'full', purch:days|'full', cancelled } (core SYNC_PARTS);
+//     { action:'rates' } — refresh the Bank of Israel exchange rates now (also done every night).
 //     { action:'quota-clear' } — the person added quota in Priority: let the syncs run again this month.
 //   • pg_cron with the shared secret: { action:'tick' } every minute while a job is open,
 //     { action:'nightly' } at 19:00 and 20:00 UTC — it only starts a job when it is 22:00 in Israel:
-//     a light sync every night (NIGHTLY_PARTS), the weekly one on Saturday night (WEEKLY_PARTS),
+//     a light sync every night (NIGHTLY_PARTS), the weekly one on Saturday night (WEEKLY_PARTS; the first Saturday
+//     of the month MONTHLY_PARTS — also drops sales invoices cancelled in Priority after they were pulled),
 //     { action:'weekly' } Sundays at 04:00 and 05:00 UTC — sends the summary email when it is 07:00 in Israel.
 //   • the website: { action:'digest', send?:true } — preview the weekly email (or send it now).
 //   • the website: { action:'alerts' } — check for new alerts now (a finished sync checks them in one extra tick).
@@ -28,7 +30,7 @@
 // shown in the sync center); a "limit exceeded" answer stops the job at once (no retries) and pauses the
 // syncs until the 1st; a failed / missing sync, and 80% of the quota, are emailed once.
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
-import { SYNC_FORMS, syncMonthsOf, describeFromMetadata, planParts, partOfStep, NIGHTLY_PARTS, WEEKLY_PARTS, MONTHLY_PARTS, runStep, finalizeSync, MissingFieldError, OVERLAP_DAYS, buildDigest, renderDigestHtml, pickAlerts, renderAlertsHtml, pickMorningAlerts, renderMorningHtml, parseShipments, mergeShipmentFile } from 'https://raw.githubusercontent.com/orrg1/Doron-Gates-Sells/3bfb6a59fb721920d3cb196e36198ae1197c0577/supabase/functions/priority-sync/core.js'; // pinned commit of the shared core (scripts/copy-core.sh)
+import { SYNC_FORMS, syncMonthsOf, describeFromMetadata, planParts, partOfStep, NIGHTLY_PARTS, WEEKLY_PARTS, MONTHLY_PARTS, runStep, finalizeSync, MissingFieldError, OVERLAP_DAYS, buildDigest, renderDigestHtml, pickAlerts, renderAlertsHtml, pickMorningAlerts, renderMorningHtml, parseShipments, mergeShipmentFile } from 'https://raw.githubusercontent.com/orrg1/Doron-Gates-Sells/633d688953aa8d28fab85a9e5bbe54e5ee4df09c/supabase/functions/priority-sync/core.js'; // pinned commit of the shared core (scripts/copy-core.sh)
 
 const ROOT = (Deno.env.get('PRIORITY_ROOT') || 'https://p.priority-connect.online/odata/Priority/tabA974E.ini/gate').replace(/\/+$/, '');
 const PAT = Deno.env.get('PRIORITY_PAT') || '';
