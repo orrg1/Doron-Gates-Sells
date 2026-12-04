@@ -1080,6 +1080,8 @@ var runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ["cust", "s
     }));
     S.appRates = app.exchangeRates || {};
     const ot = supplierOnTime({ purchaseLines: pls, poMeta, sinceIso: y1 });
+    S.onTimeSample = recent.filter((l) => l.po && poMeta[l.po]?.dues?.[l.k]).slice(0, 12).map((l) => ({ po: l.po, k: l.k, s: l.s, inv: l.d, due: poMeta[l.po].dues[l.k], created: poMeta[l.po].created, sent: poMeta[l.po].sent }));
+    S.duesPerPo = Object.values(poMeta).filter((m) => m.dues && Object.keys(m.dues).length).length;
     S.onTime = Object.entries(ot).map(([s, x]) => ({ s, ...x })).sort((a, b) => b.n - a.n).slice(0, 15);
     const lt = supplierLeadTimes({ purchaseLines: pls, poMeta, sinceIso: iso(now - 540 * DAY) });
     S.lead = Object.entries(lt).map(([s, x]) => ({ s, n: x.n, median: x.median, p80: x.p80, sentShare: Math.round(x.sentShare * 100) })).sort((a, b) => b.n - a.n).slice(0, 15);
@@ -1100,7 +1102,7 @@ var runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ["cust", "s
     S.openLines = oo.length;
     const staleDays = (o) => {
       const d = o.orderDate || "";
-      const m = d.match(/^(\d{2})\.(\d{2})\.(\d{4})$/);
+      const m = d.match(/^(\d{2})[./](\d{2})[./](\d{4})$/);
       const t = m ? Date.parse(`${m[3]}-${m[2]}-${m[1]}`) : Date.parse(d);
       return Number.isFinite(t) ? Math.round((now - t) / DAY) : null;
     };
