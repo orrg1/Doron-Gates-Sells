@@ -13,7 +13,7 @@ import * as XLSXLib from 'xlsx';
 import { supabase, flushAll, queueDataset, subscribeStatus } from './cloud.js';
 import { fetchItemPrices, fetchCustomersByPriceList } from './itemPrices.js';
 import { OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
-import { applyCardNames, applyCustomerNames, WALKIN_NAME, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups } from './core/data.js';
+import { applyCardNames, applyCustomerNames, WALKIN_NAME, activeWatchOff, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups } from './core/data.js';
 
 // Excel parsing ships with the site; the CDN copy (loaded later) is only a fallback.
 // Without this, uploads silently fail whenever the CDN is slow or blocked.
@@ -525,9 +525,11 @@ const StockCountPage = ({ isDarkMode }) => {
 };
 
 // ─── CUSTOMERS PAGE ─────────────────────────────────────
-const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, monthlyData, productData, isDarkMode, fileNames, excludeCurrentMonth, priorityRange = null, fileCounts = {}, customerCards = {}, onSyncPriority = null, lastSyncAt = null, stoppedPairs = [], duePairs = [] }) => {
+const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, monthlyData, productData, isDarkMode, fileNames, excludeCurrentMonth, priorityRange = null, fileCounts = {}, customerCards = {}, onSyncPriority = null, lastSyncAt = null, stoppedPairs = [], duePairs = [], watchOff = {}, offSet = new Set(), onToggleWatch = null }) => {
   const [search, setSearch] = useState('');
   const [cityFilter, setCityFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState(''); // '' | active | new | churned | off | walkin
+  const [picked, setPicked] = useState(() => new Set()); // customer numbers picked for "לא במעקב" (churned list)
   const [sortConfig, setSortConfig] = useState({ key:'totalRevenue', direction:'desc' });
   const { sortRows, sortTh } = useTableSort();
   const [stoppedActiveOnly, setStoppedActiveOnly] = useState(true);
@@ -704,6 +706,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
     const map = {};
     filteredMonthlyData.forEach(d => {
       if (!map[d.customer]) map[d.customer] = { name:d.customer, customerId:d.customerId, monthly:{} };
+      if (d.fromLines && d.customerId) map[d.customer].customerId = d.customerId; // the Priority number (lines), over a file's id
       map[d.customer].monthly[d.date] = (map[d.customer].monthly[d.date]||0) + d.revenue;
     });
     const list = Object.values(map).map(c => {
@@ -729,7 +732,10 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
       const isChurned = !isNew && last2Sum === 0 && months.length>0;
       // walk-in sales (many one-time buyers under one card) — no churn / new / decline for them
       const walkin = c.name === WALKIN_NAME;
-      const status = walkin ? 'walkin' : isChurned ? 'churned' : isNew ? 'new' : 'active';
+      // taken off watch by the person (until the customer buys again) — no churn / new / decline for them
+      const off = !walkin && offSet.has(String(c.customerId));
+      const buyMonths = months.filter(m => c.monthly[m] > 0).length;
+      const status = walkin ? 'walkin' : off ? 'off' : isChurned ? 'churned' : isNew ? 'new' : 'active';
       // Early warning, before churn: 3 straight *effective* months of decline
       // (each strictly lower than the one before, last one still >0 revenue —
       // a customer who already hit 0 belongs in "churned" above, not here).
@@ -739,10 +745,10 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
       // 3-calendar-month decline, not 3 non-zero months that might span
       // much longer than a quarter for an irregular buyer.
       const last3Cal = effectiveMonths.slice(-3);
-      const decliningStreak = !walkin && last3Cal.length===3
+      const decliningStreak = !walkin && !off && last3Cal.length===3
         && last3Cal.every((m,i)=> i===0 || (c.monthly[m]||0) < (c.monthly[last3Cal[i-1]]||0))
         && (c.monthly[last3Cal[2]]||0) > 0;
-      return { ...c, months, totalRevenue, avgMonthly, firstMonth, lastActiveMonth, trend, status, decliningStreak };
+      return { ...c, months, totalRevenue, avgMonthly, firstMonth, lastActiveMonth, trend, status, decliningStreak, buyMonths, offMark: off ? watchOff[String(c.customerId)] : null };
     });
     // Customer card from Priority (city, agent, payment terms, customer since) — by number, else by name.
     const byName = {}; Object.values(customerCards).forEach(k => { if (k?.name) byName[k.name] = k; });
@@ -763,7 +769,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
       c.atRisk = c.status==='active' && c.decliningStreak && (c.abc==='A'||c.abc==='B');
     });
     return sorted;
-  }, [filteredMonthlyData, excludeCurrentMonth, customerCards]);
+  }, [filteredMonthlyData, excludeCurrentMonth, customerCards, offSet, watchOff]);
 
   // Customer segmentation by ABC (revenue concentration) — replaces the monthly
   // trend chart here, since that's already covered in the "מכירות" tab.
@@ -829,7 +835,8 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
     let data = customers;
     if (search) data = data.filter(c=>smartMatch(c.name, search) || smartMatch(c.city||'', search) || smartMatch(c.agent||'', search));
     if (cityFilter) data = data.filter(c => (c.city||'') === cityFilter);
-    const STATUS_LABEL = { new:'חדש', churned:'נטש', active:'פעיל', walkin:'מזדמן' };
+    if (statusFilter) data = data.filter(c => c.status === statusFilter);
+    const STATUS_LABEL = { new:'חדש', churned:'נטש', active:'פעיל', walkin:'מזדמן', off:'לא במעקב' };
     const get = sortConfig.key==='status' ? (c => STATUS_LABEL[c.status]||'פעיל') : (c => c[sortConfig.key]);
     const mul = sortConfig.direction==='asc' ? 1 : -1;
     return [...data].sort((a,b)=>{
@@ -837,13 +844,14 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
       if (va===null || vb===null) return va===vb ? 0 : va===null ? 1 : -1;
       return compareSortKeys(va, vb) * mul;
     });
-  }, [customers, search, cityFilter, sortConfig]);
+  }, [customers, search, cityFilter, statusFilter, sortConfig]);
   const cityOptions = useMemo(() => {
     const m = {}; customers.forEach(c => { if (c.city) m[c.city] = (m[c.city]||0) + 1; });
     return Object.entries(m).sort((a,b) => b[1]-a[1]);
   }, [customers]);
   const hasCards = customers.some(c => c.city || c.since || c.agent);
-  useEffect(() => setCustomerPage(1), [search, sortConfig, customers]);
+  useEffect(() => setCustomerPage(1), [search, sortConfig, customers, statusFilter]);
+  useEffect(() => setPicked(new Set()), [statusFilter]);
   const customerTotalPages = Math.ceil(filtered.length / customerItemsPerPage) || 1;
   const paginatedCustomers = useMemo(() => filtered.slice((customerPage-1)*customerItemsPerPage, customerPage*customerItemsPerPage), [filtered, customerPage]);
 
@@ -852,6 +860,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
   const statusBadge = (status) => {
     if (status==='new') return <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isDarkMode?'bg-blue-500/20 text-blue-300':'bg-blue-100 text-blue-700'}`}>חדש</span>;
     if (status==='churned') return <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isDarkMode?'bg-red-500/20 text-red-300':'bg-red-100 text-red-700'}`}>נטש</span>;
+    if (status==='off') return <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isDarkMode?'bg-slate-500/20 text-slate-300':'bg-slate-100 text-slate-600'}`}>לא במעקב</span>;
     if (status==='walkin') return <span title="מכירות ללקוחות מזדמנים — לא נספר כלקוח ולא בהתראות" className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isDarkMode?'bg-slate-500/20 text-slate-300':'bg-slate-100 text-slate-600'}`}>מזדמן</span>;
     return <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isDarkMode?'bg-emerald-500/20 text-emerald-300':'bg-emerald-100 text-emerald-700'}`}>פעיל</span>;
   };
@@ -859,6 +868,33 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
   // Per-customer monthly revenue chart, opened by clicking the trend % badge.
   // Uses the customer's own `months`/`monthly` map already computed above — no
   // re-scanning needed, and shows the FULL history available for that customer.
+  // "לא במעקב": the person decides a customer is not relevant — out of the churn count and the customer alerts
+  // (money stays in every total) until the customer buys again.
+  const statusCounts = useMemo(() => { const m = {}; customers.forEach(c => { m[c.status] = (m[c.status]||0) + 1; }); return m; }, [customers]);
+  const watchNote = (c) => {
+    const muted = isDarkMode?'text-slate-500':'text-slate-400';
+    if (c.status==='off' && c.offMark) return <p className={`text-[10px] w-full ${muted}`}>סומן {isoToDisplay(c.offMark.at)}{c.offMark.by ? ` · ${c.offMark.by.split('@')[0]}` : ''} · יחזור למעקב אם יקנה שוב</p>;
+    if (c.status==='churned' && c.buyMonths<=2) return <p className={`text-[10px] w-full ${isDarkMode?'text-amber-300/80':'text-amber-700'}`}>{c.buyMonths===1 ? 'קנה רק בחודש אחד' : 'קנה רק בחודשיים'} — אולי לסמן "לא במעקב"?</p>;
+    return null;
+  };
+  const watchButton = (c) => {
+    if (!onToggleWatch || c.status==='walkin' || !c.customerId) return null;
+    const off = c.status==='off';
+    return (
+      <button type="button" onClick={e=>{ e.stopPropagation(); onToggleWatch([{ id:String(c.customerId), name:c.name }], !off); }}
+        title={off ? 'להחזיר למעקב: ייספר שוב בנטישה ובהתראות' : 'לא רלוונטי: לא ייספר בנטישה ולא יופיע בהתראות (המכירות נשארות בסכומים). חוזר למעקב לבד אם יקנה שוב.'}
+        className={`inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-md border ${isDarkMode?'border-slate-600 text-slate-400 hover:text-slate-100':'border-slate-200 text-slate-500 hover:text-slate-800 hover:border-slate-300'}`}>
+        {off ? <><Eye className="w-3 h-3"/>החזר למעקב</> : <><EyeOff className="w-3 h-3"/>{c.status==='churned' ? 'לא במעקב' : ''}</>}
+      </button>
+    );
+  };
+  const statusSelect = (cls) => (
+    <select aria-label="סינון לפי סטטוס" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}
+      style={isDarkMode?{background:'#0f172a',color:'#f1f5f9'}:{}} className={cls}>
+      <option value="">כל הסטטוסים</option>
+      {[['active','פעיל'],['new','חדש'],['churned','נטשו'],['off','לא במעקב'],['walkin','מזדמן']].filter(([k]) => statusCounts[k] || statusFilter===k).map(([k,l]) => <option key={k} value={k}>{l} ({statusCounts[k]||0})</option>)}
+    </select>
+  );
   const CustomerTrendButton = (c) => {
     const isOpen = trendHover?.key===c.name;
     const series = c.months.map(m => ({ month:m, revenue:c.monthly[m]||0 }));
@@ -1104,6 +1140,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
                   className={`flex-1 min-w-0 px-3 py-2.5 border rounded-xl text-sm ${isDarkMode?'border-slate-700':'bg-slate-50 border-slate-200'}`}>
                   {SORTS.map(([v,l]) => <option key={v} value={v}>מיון: {l}</option>)}
                 </select>
+                {statusSelect(`flex-1 min-w-0 px-3 py-2.5 border rounded-xl text-sm ${isDarkMode?'border-slate-700':'bg-slate-50 border-slate-200'}`)}
                 {cityOptions.length>0 && (
                   <select aria-label="סינון לפי עיר" value={cityFilter} onChange={e=>{setCityFilter(e.target.value); setCustShown(30);}}
                     style={isDarkMode?{background:'#0f172a',color:'#f1f5f9'}:{}}
@@ -1134,6 +1171,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
                       </div>
                       <div className={`flex items-center gap-1.5 flex-wrap text-xs ${muted}`}>
                         {statusBadge(c.status)}
+                        <span onClick={e=>e.stopPropagation()}>{watchButton(c)}</span>
                         {c.atRisk && <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full ${isDarkMode?'bg-orange-500/20 text-orange-300':'bg-orange-100 text-orange-700'}`}><TriangleAlert className="w-3 h-3"/>בסיכון</span>}
                         {[c.city, c.agent && `סוכן ${c.agent}`].filter(Boolean).map(t => <span key={t}>· {t}</span>)}
                         {myProducts.length>0 && <ChevronDown className={`w-4 h-4 mr-auto transition-transform ${isOpen?'rotate-180':''}`}/>}
@@ -1141,6 +1179,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
                     </div>
                     {isOpen && (
                       <div className={`px-4 pb-4 pt-1 space-y-2 ${isDarkMode?'bg-slate-900/40':'bg-slate-50'}`}>
+                        {watchNote(c)}
                         {(c.pay || c.since) && <p className={`text-xs pt-2 ${muted}`}>{[c.pay && `תשלום: ${c.pay}`, c.since && `לקוח מאז ${isoToDisplay(c.since)}`].filter(Boolean).join(' · ')}</p>}
                         {myProducts.length>0 ? (
                           <>
@@ -1270,6 +1309,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
             <div className={`px-5 py-4 border-b flex flex-wrap justify-between items-center gap-3 ${isDarkMode?'border-slate-700':'border-slate-100'}`}>
               <h3 className={`font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}><User className="w-4 h-4 text-slate-400"/>לקוחות <span className={`text-xs font-normal px-2 py-0.5 rounded-full ${isDarkMode?'bg-slate-700 text-slate-400':'bg-slate-100 text-slate-500'}`}>{filtered.length.toLocaleString()}</span></h3>
               <div className="flex items-center gap-2">
+              {statusSelect(`px-3 py-2 border rounded-xl text-xs ${isDarkMode?'border-slate-700':'bg-slate-50 border-slate-200'}`)}
               {cityOptions.length>0 && (
                 <select aria-label="סינון לפי עיר" value={cityFilter} onChange={e=>setCityFilter(e.target.value)}
                   style={isDarkMode?{background:'#0f172a',color:'#f1f5f9'}:{}}
@@ -1285,10 +1325,26 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
               </div>
               </div>
             </div>
+            {statusFilter==='churned' && onToggleWatch && (
+              <div className={`px-5 py-2.5 border-b flex flex-wrap items-center gap-3 text-xs ${isDarkMode?'border-slate-700 bg-slate-900/40 text-slate-300':'border-slate-100 bg-slate-50 text-slate-600'}`}>
+                <span>מסמנים כאן לקוחות שלא רלוונטיים — הם יורדו מספירת הנטישה ומההתראות (המכירות נשארות בסכומים), ויחזרו למעקב לבד אם יקנו שוב.</span>
+                <button type="button" onClick={()=>setPicked(new Set(filtered.filter(c=>c.buyMonths<=2 && c.customerId).map(c=>String(c.customerId))))}
+                  className={`px-2 py-1 rounded-lg border font-semibold ${isDarkMode?'border-slate-600 hover:bg-slate-700':'border-slate-200 bg-white hover:bg-slate-100'}`}>בחר מי שקנה רק פעם-פעמיים</button>
+                {picked.size>0 && <>
+                  <button type="button" onClick={()=>{ onToggleWatch(filtered.filter(c=>picked.has(String(c.customerId))).map(c=>({ id:String(c.customerId), name:c.name })), true); setPicked(new Set()); }}
+                    className="px-2.5 py-1 rounded-lg font-bold bg-slate-700 text-white hover:bg-slate-800 inline-flex items-center gap-1"><EyeOff className="w-3.5 h-3.5"/>סמן {picked.size} כ"לא במעקב"</button>
+                  <button type="button" onClick={()=>setPicked(new Set())} className="underline">נקה בחירה</button>
+                </>}
+              </div>
+            )}
             <div className="overflow-x-auto max-h-[460px]">
               <table className={`w-full text-sm text-right ${isDarkMode?'text-slate-300':'text-slate-600'}`}>
                 <thead className={`text-[11px] font-semibold uppercase tracking-widest sticky top-0 z-10 ${isDarkMode?'bg-slate-900 text-slate-400':'bg-slate-100 text-slate-500'}`}>
                   <tr>
+                    {statusFilter==='churned' && onToggleWatch && <th className="px-3 py-3 w-8">
+                      <input type="checkbox" aria-label="בחר את כל הלקוחות בעמוד" checked={paginatedCustomers.length>0 && paginatedCustomers.every(c=>picked.has(String(c.customerId)))}
+                        onChange={e=>setPicked(prev=>{ const n=new Set(prev); paginatedCustomers.forEach(c=>{ if (!c.customerId) return; if (e.target.checked) n.add(String(c.customerId)); else n.delete(String(c.customerId)); }); return n; })}/>
+                    </th>}
                     <th className="px-4 py-3 cursor-pointer select-none hover:text-pink-500" aria-sort={sortConfig.key==='name'?(sortConfig.direction==='asc'?'ascending':'descending'):'none'} onClick={()=>reqSort('name','asc')}>לקוח<SortIcon colKey="name" sortConfig={sortConfig}/></th>
                     {hasCards && <th className="px-4 py-3 cursor-pointer select-none hover:text-pink-500" aria-sort={sortConfig.key==='city'?(sortConfig.direction==='asc'?'ascending':'descending'):'none'} onClick={()=>reqSort('city','asc')}>עיר<SortIcon colKey="city" sortConfig={sortConfig}/></th>}
                     <th className="px-4 py-3 cursor-pointer select-none hover:text-pink-500" aria-sort={sortConfig.key==='abc'?(sortConfig.direction==='asc'?'ascending':'descending'):'none'} onClick={()=>reqSort('abc','asc')}>ABC<SortIcon colKey="abc" sortConfig={sortConfig}/></th>
@@ -1307,6 +1363,10 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
                     return (
                       <React.Fragment key={c.name}>
                         <tr className={`transition-colors ${isDarkMode?'hover:bg-slate-700/30':'hover:bg-slate-50/80'}`}>
+                          {statusFilter==='churned' && onToggleWatch && <td className="px-3 py-3">
+                            {c.customerId && <input type="checkbox" aria-label={`בחר ${c.name}`} checked={picked.has(String(c.customerId))}
+                              onChange={e=>setPicked(prev=>{ const n=new Set(prev); if (e.target.checked) n.add(String(c.customerId)); else n.delete(String(c.customerId)); return n; })}/>}
+                          </td>}
                           <td className={`px-4 py-3 font-medium ${isDarkMode?'text-slate-100':'text-slate-800'}`}>
                             {c.name}
                             {(c.agent || c.pay) && <p className={`text-[11px] font-normal ${isDarkMode?'text-slate-500':'text-slate-400'}`}>{[c.agent && `סוכן: ${c.agent}`, c.pay && `תשלום: ${c.pay}`].filter(Boolean).join(' · ')}</p>}
@@ -1322,11 +1382,13 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
                           </td>
                           <td className="px-4 py-3 flex items-center gap-1.5 flex-wrap">
                             {statusBadge(c.status)}
+                            {watchButton(c)}
                             {c.atRisk && (
                               <span title="ירידה 3 חודשים רצופים בהכנסה — כדאי ליצור קשר לפני שהלקוח נוטש לגמרי" className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${isDarkMode?'bg-orange-500/20 text-orange-300':'bg-orange-100 text-orange-700'}`}>
                                 <TriangleAlert className="w-2.5 h-2.5"/>בסיכון
                               </span>
                             )}
+                            {watchNote(c)}
                           </td>
                           {hasCards && <td className="px-4 py-3 text-xs tabular-nums whitespace-nowrap">{c.since ? isoToDisplay(c.since) : '—'}</td>}
                           {productData.length>0 && (
@@ -7468,8 +7530,22 @@ const App = ({ access = { full: true, areas: [] } }) => {
   // money totals keep their past sales. They show up only when searched for.
   const inactiveSetApp = useMemo(() => inactiveSkusOf(itemsExtraApp), [itemsExtraApp]);
   const activeSalesLines = useMemo(() => inactiveSetApp.size ? procSalesLines.filter(l => !inactiveSetApp.has(l.k)) : procSalesLines, [procSalesLines, inactiveSetApp]);
-  const stoppedPairs = useMemo(() => stoppedBuying(activeSalesLines), [activeSalesLines]);
-  const duePairs = useMemo(() => dueToReorder(activeSalesLines), [activeSalesLines]);
+  // customers taken off watch by the person (by customer number; back on watch once they buy again)
+  const [custWatchOff, setCustWatchOffState] = useState(() => { try { return JSON.parse(localStorage.getItem('custWatchOff') || '{}') || {}; } catch { return {}; } });
+  const custOffSet = useMemo(() => activeWatchOff(custWatchOff, procSalesLines), [custWatchOff, procSalesLines]);
+  const toggleCustWatch = useCallback(async (list, off) => {
+    let by = '';
+    try { const { data } = await supabase.auth.getUser(); by = data?.user?.email || ''; } catch { /* anonymous */ }
+    const today = new Date().toISOString().slice(0, 10);
+    setCustWatchOffState(prev => {
+      const next = { ...prev };
+      list.forEach(({ id, name }) => { if (!id) return; if (off) next[id] = { at: today, by, name: name || '' }; else delete next[id]; });
+      try { localStorage.setItem('custWatchOff', JSON.stringify(next)); } catch { /* kept in memory */ }
+      return next;
+    });
+  }, []);
+  const stoppedPairs = useMemo(() => stoppedBuying(activeSalesLines).filter(p => !custOffSet.has(p.cid)), [activeSalesLines, custOffSet]);
+  const duePairs = useMemo(() => dueToReorder(activeSalesLines).filter(p => !custOffSet.has(p.cid)), [activeSalesLines, custOffSet]);
   const [lastSyncAt, setLastSyncAt] = useState(() => { try { return Number(localStorage.getItem('prioritySyncAt')) || null; } catch { return null; } });
   // every Priority sync lives in the sync center (SyncCenter.jsx): the sidebar button opens it
   const [syncCenterOpen, setSyncCenterOpen] = useState(false);
@@ -8998,6 +9074,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
               customerCards={priorityCustomers}
               stoppedPairs={stoppedPairs}
               duePairs={duePairs}
+              watchOff={custWatchOff} offSet={custOffSet} onToggleWatch={toggleCustWatch}
               onSyncPriority={requestPrioritySync}
               lastSyncAt={lastSyncAt}
               fileCounts={{ monthly: customerMonthlyData.length, product: customerProductData.length }}

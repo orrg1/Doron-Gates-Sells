@@ -457,6 +457,16 @@ export const applyCustomerNames = (lines, cards = {}) => {
     return shown && shown !== l.c ? { ...l, c: shown, cn: l.c } : l;
   });
 };
+// Customers the person took off watch ("לא במעקב", app state custWatchOff = { cid: { at: 'YYYY-MM-DD', by, name } }).
+// A mark holds until the customer buys again after it — then the customer is back on watch by itself.
+// Returns the customer numbers whose mark is still in force.
+export const activeWatchOff = (marks = {}, lines = []) => {
+  const ids = Object.keys(marks || {});
+  if (!ids.length) return new Set();
+  const want = new Set(ids), last = {};
+  for (const l of lines) { if (l.cid && want.has(l.cid) && (l.v || 0) > 0 && (!last[l.cid] || l.d > last[l.cid])) last[l.cid] = l.d; }
+  return new Set(ids.filter(id => !last[id] || last[id] <= String(marks[id]?.at || '').slice(0, 10)));
+};
 // The text someone added on the invoice line, beyond the product's card name ("הוחזר"), or ''.
 export const lineNote = (l) => {
   if (!l || !l.ln || l.ln === l.n) return '';
