@@ -1,7 +1,7 @@
 // TEMPORARY audit (stages 2–4) — runs inside the proc-audit edge function on the stored datasets.
 // Reads only; nothing is written anywhere.
 import { excessOf } from '../src/core/digest.js';
-import { regularPairs, stoppedBuying, dueToReorder, supplierOnTime, supplierLeadTimes, purchasePriceHistory, priceIncreases, inactiveWithStock, applyCardNames,
+import { applyCustomerNames, WALKIN_NAME, regularPairs, stoppedBuying, dueToReorder, supplierOnTime, supplierLeadTimes, purchasePriceHistory, priceIncreases, inactiveWithStock, applyCardNames,
   mergeLinesIntoMonthly, detectOutliers, saleLineId, matchShipSupplier, daysBetween, stockTimelines, stockoutSummary, productStartDates, inactiveSkusOf, withShipMarks, DAY_MS } from '../src/core/data.js';
 import { computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from '../src/core/procModel.js';
 
@@ -50,7 +50,7 @@ const top = (a, n = 12) => a.slice(0, n);
 
 export const runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ['cust', 'sup', 'stock'] } = {}) => {
   const out = {};
-  const lines = (sets.procSalesLines || []);
+  const lines = applyCustomerNames(sets.procSalesLines || [], sets.priorityCustomers || {});
   const today = iso(now);
 
   if (parts.includes('cust')) {
@@ -64,9 +64,10 @@ export const runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ['
       if (l.c) (idsByName[l.c] ||= new Set()).add(l.cid || '');
     });
     const cards = sets.priorityCustomers || {};
+    C.customersCount = new Set(lines.filter(l => !l.walkin).map(l => l.c)).size; C.walkinLines = lines.filter(l => l.walkin).length; C.walkinV12 = Math.round(lines.filter(l => l.walkin && l.d >= iso(now - 365 * DAY)).reduce((a, l) => a + (l.v || 0), 0));
     C.lines = lines.length; C.noCid = noCid; C.noCidV = r0(noCidV);
-    C.idsWithSeveralNames = Object.entries(namesById).filter(([, s]) => s.size > 1).map(([id, s]) => ({ id, names: [...s], card: cards[id]?.name || null }));
-    C.namesWithSeveralIds = Object.entries(idsByName).filter(([, s]) => s.size > 1).map(([n, s]) => ({ n, ids: [...s] }));
+    C.idsWithSeveralNames = Object.entries(namesById).filter(([, s]) => s.size > 1).map(([id, s]) => ({ id, n: s.size, names: [...s].slice(0, 4) }));
+    C.namesWithSeveralIds = Object.entries(idsByName).filter(([, s]) => s.size > 1).length;
     C.idsNotInCards = [...new Set(lines.map(l => l.cid).filter(Boolean))].filter(id => !cards[id]).length;
     // card name ≠ invoice name (site joins card by id, then name)
     let cardNameDiff = 0; const cardNameDiffEx = [];
@@ -82,7 +83,7 @@ export const runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ['
     lines.forEach(l => { const c = (byCust[l.c] ||= { c: l.c, cid: l.cid, m: {}, tot: 0, neg: 0, days: new Set() }); const m = l.d.slice(0, 7); c.m[m] = (c.m[m] || 0) + (l.v || 0); c.tot += l.v || 0; if ((l.v || 0) < 0) c.neg += l.v; if (l.v > 0) c.days.add(l.d); });
     const custs = Object.values(byCust);
     const effSet = new Set(eff); const firstEff = (c) => Object.keys(c.m).filter(m => effSet.has(m)).sort()[0];
-    const churned = custs.filter(c => { const f = firstEff(c); if (!f) return false; const isNew = eff.indexOf(f) >= eff.length - 2; return !isNew && last2.every(m => !(c.m[m] > 0)) && !(c.m[last2[0]] < 0 || c.m[last2[1]] < 0) ; });
+    const churned = custs.filter(c => c.c !== WALKIN_NAME).filter(c => { const f = firstEff(c); if (!f) return false; const isNew = eff.indexOf(f) >= eff.length - 2; return !isNew && last2.every(m => !(c.m[m] > 0)) && !(c.m[last2[0]] < 0 || c.m[last2[1]] < 0) ; });
     // of the churned, how many are irregular buyers (their usual gap between buying months is > 2 months),
     // and how many already bought again this month
     const gapMonths = (c) => { const ms = Object.keys(c.m).filter(m => c.m[m] > 0).sort(); const g = []; for (let i = 1; i < ms.length; i++) { const [y1, m1] = ms[i - 1].split('-').map(Number), [y2, m2] = ms[i].split('-').map(Number); g.push((y2 - y1) * 12 + m2 - m1); } g.sort((a, b) => a - b); return g.length ? g[Math.floor(g.length / 2)] : null; };
@@ -151,6 +152,7 @@ export const runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ['
     S.increasesHuge = top(inc.filter(x => x.pct >= 80).map(x => ({ k: x.k, s: x.s, d: x.d, prevP: x.prevP, p: x.p, cur: x.cur, pct: r0(x.pct), q: x.q })), 15);
     S.increasesHugeN = inc.filter(x => x.pct >= 80).length;
     // same product + supplier with both currencies (switching currency hides increases)
+    S.ilsSpend12BySup = Object.entries(recent.reduce((m, l) => { m[l.s] = (m[l.s] || 0) + (l.tot || 0) * (l.rate || 1); return m; }, {})).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([s, v]) => ({ s, v: r0(v) }));
     const mixCur = Object.entries(hist).filter(([, pts]) => { const by = {}; pts.filter(x => x.d >= y1).forEach(x => { (by[x.s] ||= new Set()).add(x.cur); }); return Object.values(by).some(s => s.size > 1); });
     S.mixedCurrencyItems = mixCur.length;
     // card names applied?

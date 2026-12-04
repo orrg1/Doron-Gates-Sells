@@ -105,6 +105,32 @@ var applyCardNames = (lines, names = {}, extra = {}) => {
     return orig && orig !== card ? { ...l, n: card, ln: orig } : { ...l, n: card };
   });
 };
+var WALKIN_NAME = "\u05DC\u05E7\u05D5\u05D7 \u05DE\u05D6\u05D3\u05DE\u05DF";
+var WALKIN_RE = /^\s*לקוח\s+מזדמן/;
+var isWalkinCard = (card) => !!(card && WALKIN_RE.test(String(card.name || "")));
+var applyCustomerNames = (lines, cards = {}) => {
+  if (!Array.isArray(lines) || !lines.length) return lines || [];
+  const latest = {};
+  lines.forEach((l) => {
+    if (l.cid && l.c && (!latest[l.cid] || l.d > latest[l.cid].d)) latest[l.cid] = { d: l.d, c: l.c };
+  });
+  const nameOf = {};
+  Object.keys(latest).forEach((cid) => {
+    nameOf[cid] = String(cards?.[cid]?.name || latest[cid].c).trim();
+  });
+  const cidsByName = {};
+  Object.entries(nameOf).forEach(([cid, n]) => {
+    (cidsByName[n] ||= []).push(cid);
+  });
+  const walkin = new Set(Object.keys(nameOf).filter((cid) => isWalkinCard(cards?.[cid]) || WALKIN_RE.test(nameOf[cid])));
+  return lines.map((l) => {
+    if (!l.cid) return l;
+    if (walkin.has(l.cid)) return l.c === WALKIN_NAME && l.walkin ? l : { ...l, c: WALKIN_NAME, cn: l.c, walkin: true };
+    const n = nameOf[l.cid];
+    const shown = cidsByName[n]?.length > 1 ? `${n} (${l.cid})` : n;
+    return shown && shown !== l.c ? { ...l, c: shown, cn: l.c } : l;
+  });
+};
 var mergeLinesIntoMonthly = (raw, lines, { includeExtra = false } = {}) => {
   const use = includeExtra ? lines : lines.filter((l) => !l.x);
   if (!use.length) return raw;
@@ -385,7 +411,7 @@ var regularPairs = (lines = [], { now = Date.now(), minMonths = 4 } = {}) => {
   const today = iso2(now), yearAgo = iso2(now - 365 * 864e5), lookFrom = iso2(now - 730 * 864e5);
   const pairs = {}, custLast = {};
   lines.forEach((l) => {
-    if (l.x || !l.k || !(l.q > 0) || l.d < lookFrom || l.d > today) return;
+    if (l.x || l.walkin || !l.k || !(l.q > 0) || l.d < lookFrom || l.d > today) return;
     const ck = l.cid || l.c;
     if (!ck) return;
     if (!custLast[ck] || l.d > custLast[ck]) custLast[ck] = l.d;
@@ -945,7 +971,7 @@ var r0 = (n) => Math.round(n || 0);
 var top = (a, n = 12) => a.slice(0, n);
 var runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ["cust", "sup", "stock"] } = {}) => {
   const out = {};
-  const lines = sets.procSalesLines || [];
+  const lines = applyCustomerNames(sets.procSalesLines || [], sets.priorityCustomers || {});
   const today = iso(now);
   if (parts.includes("cust")) {
     const C = {};
@@ -960,11 +986,14 @@ var runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ["cust", "s
       if (l.c) (idsByName[l.c] ||= /* @__PURE__ */ new Set()).add(l.cid || "");
     });
     const cards = sets.priorityCustomers || {};
+    C.customersCount = new Set(lines.filter((l) => !l.walkin).map((l) => l.c)).size;
+    C.walkinLines = lines.filter((l) => l.walkin).length;
+    C.walkinV12 = Math.round(lines.filter((l) => l.walkin && l.d >= iso(now - 365 * DAY)).reduce((a, l) => a + (l.v || 0), 0));
     C.lines = lines.length;
     C.noCid = noCid;
     C.noCidV = r0(noCidV);
-    C.idsWithSeveralNames = Object.entries(namesById).filter(([, s]) => s.size > 1).map(([id, s]) => ({ id, names: [...s], card: cards[id]?.name || null }));
-    C.namesWithSeveralIds = Object.entries(idsByName).filter(([, s]) => s.size > 1).map(([n, s]) => ({ n, ids: [...s] }));
+    C.idsWithSeveralNames = Object.entries(namesById).filter(([, s]) => s.size > 1).map(([id, s]) => ({ id, n: s.size, names: [...s].slice(0, 4) }));
+    C.namesWithSeveralIds = Object.entries(idsByName).filter(([, s]) => s.size > 1).length;
     C.idsNotInCards = [...new Set(lines.map((l) => l.cid).filter(Boolean))].filter((id) => !cards[id]).length;
     let cardNameDiff = 0;
     const cardNameDiffEx = [];
@@ -993,7 +1022,7 @@ var runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ["cust", "s
     const custs = Object.values(byCust);
     const effSet = new Set(eff);
     const firstEff = (c) => Object.keys(c.m).filter((m) => effSet.has(m)).sort()[0];
-    const churned = custs.filter((c) => {
+    const churned = custs.filter((c) => c.c !== WALKIN_NAME).filter((c) => {
       const f = firstEff(c);
       if (!f) return false;
       const isNew = eff.indexOf(f) >= eff.length - 2;
@@ -1090,6 +1119,10 @@ var runAudit = ({ app = {}, sets = {} }, { now = Date.now(), parts = ["cust", "s
     S.increases12 = inc.length;
     S.increasesHuge = top(inc.filter((x) => x.pct >= 80).map((x) => ({ k: x.k, s: x.s, d: x.d, prevP: x.prevP, p: x.p, cur: x.cur, pct: r0(x.pct), q: x.q })), 15);
     S.increasesHugeN = inc.filter((x) => x.pct >= 80).length;
+    S.ilsSpend12BySup = Object.entries(recent.reduce((m, l) => {
+      m[l.s] = (m[l.s] || 0) + (l.tot || 0) * (l.rate || 1);
+      return m;
+    }, {})).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([s, v]) => ({ s, v: r0(v) }));
     const mixCur = Object.entries(hist).filter(([, pts]) => {
       const by = {};
       pts.filter((x) => x.d >= y1).forEach((x) => {
