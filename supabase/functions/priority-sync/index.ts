@@ -10,6 +10,7 @@
 //   • the website (signed-in, allowed user, the sync center): { action:'start', parts:{…}, label, force? } and { action:'tick' }
 //     parts = { stock, items, customers, newCustomers:days, poOpen, sales:days|'full', purch:days|'full', cancelled } (core SYNC_PARTS);
 //     { action:'rates' } — refresh the Bank of Israel exchange rates now (also done every night).
+//     { action:'count-docs' } / { action:'count-doc', docno } — the year-end count reads Priority's count documents (read only).
 //     { action:'quota-clear' } — the person added quota in Priority: let the syncs run again this month.
 //   • pg_cron with the shared secret: { action:'tick' } every minute while a job is open,
 //     { action:'nightly' } at 19:00 and 20:00 UTC — it only starts a job when it is 22:00 in Israel:
@@ -651,6 +652,27 @@ Deno.serve(async (req) => {
     }
     if (action === 'tick') return json(await tick());
     if (action === 'rates') return json(await refreshRates());
+    // the year-end count: Priority's count documents (ספירות מלאי, DOCUMENTS_C) — read only
+    if (action === 'count-docs' || action === 'count-doc') {
+      if (caller === 'scheduler') return json({ error: 'not allowed' }, 403);
+      const ctr = { rows: 0, calls: 0 };
+      try {
+        if (action === 'count-docs') {
+          const since = new Date(Date.now() - 400 * 86400000).toISOString().slice(0, 10);
+          const docs = await query('DOCUMENTS_C', { select: 'DOCNO,CURDATE,TOWARHSNAME,STATDES,NUMLINES,DETAILS', filter: `CURDATE ge ${since}T00:00:00Z`, orderby: 'CURDATE desc' }, ctr);
+          return json({ docs: docs.map((d: any) => ({ docno: d.DOCNO, date: String(d.CURDATE || '').slice(0, 10), wh: d.TOWARHSNAME || '', status: d.STATDES || '', lines: d.NUMLINES ?? null, details: d.DETAILS || '' })) });
+        }
+        const docno = String(body.docno || '');
+        if (!/^[\w-]{1,30}$/.test(docno)) return json({ error: 'bad document number' }, 400);
+        const rows = await query('DOCUMENTS_C', { select: 'DOCNO,CURDATE,TOWARHSNAME,STATDES,NUMLINES', filter: `DOCNO eq '${docno}'`,
+          expand: 'TRANSORDER_C_SUBFORM($select=KLINE,PARTNAME,PARTDES,PQUANT,CQUANT,UNITNAME,BARCODE,TOWARHSNAME,TOLOCNAME)' }, ctr);
+        const d: any = rows[0];
+        if (!d) return json({ error: `מסמך ${docno} לא נמצא` }, 404);
+        const lines = (d.TRANSORDER_C_SUBFORM || []).slice().sort((a: any, b: any) => (a.KLINE ?? 0) - (b.KLINE ?? 0))
+          .map((l: any, i: number) => ({ i: i + 1, kline: l.KLINE ?? null, k: String(l.PARTNAME || '').trim(), n: l.PARTDES || '', book: l.PQUANT ?? null, counted: l.CQUANT ?? null, unit: l.UNITNAME || '', bc: l.BARCODE || '', wh: l.TOWARHSNAME || '', loc: l.TOLOCNAME || '' }));
+        return json({ docno: d.DOCNO, date: String(d.CURDATE || '').slice(0, 10), wh: d.TOWARHSNAME || '', status: d.STATDES || '', lines });
+      } finally { await addUsage('manual', 'count', ctr.rows, ctr.calls).catch(() => {}); }
+    }
     if (action === 'alerts') return json(await runAlerts(caller));
     if (action === 'morning') {
       const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', hour12: false }).format(new Date()));

@@ -24,8 +24,9 @@ export const AREA_KEYS = {
   gadish: { read: ['whGadish', 'whGadishLog', 'whGadishDays', 'whGadishBring', 'procurementStock', 'procurementNames', 'prioritySyncAt'], write: ['whGadish', 'whGadishLog'] },
   stockcount: { read: ['stockCount', 'procurementStock', 'procurementNames', 'prioritySyncAt'], write: ['stockCount'] },
   clothing: { read: ['clothingData'], write: ['clothingData'] },
+  yearcount: { read: [], write: [] }, // the year-end count lives in its own tables (count_*), not in app_state
 };
-export const AREA_LABEL = { gadish: 'מחסן גדיש', stockcount: 'ספירת מלאי', clothing: 'ביגוד' };
+export const AREA_LABEL = { gadish: 'מחסן גדיש', stockcount: 'ספירת מלאי', clothing: 'ביגוד', yearcount: 'ספירה שנתית' };
 let writableKeys = null; // null = everything (full access)
 
 // Keys that must stay on this device only.

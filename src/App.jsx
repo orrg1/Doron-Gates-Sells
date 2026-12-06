@@ -11,6 +11,7 @@ import { GADISH_KEY, GADISH_DAYS_KEY, MAIN_WH, SECOND_WH, avgDailyBySku, gadishB
 import { loadClothing, dueCount as clothingDueCount } from './clothingModel.js';
 import * as XLSXLib from 'xlsx';
 import { supabase, flushAll, queueDataset, subscribeStatus } from './cloud.js';
+import YearCountPage from './YearCountPage.jsx';
 import { fetchItemPrices, fetchCustomersByPriceList } from './itemPrices.js';
 import { OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
 import { applyCardNames, applyCustomerNames, WALKIN_NAME, activeWatchOff, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups } from './core/data.js';
@@ -24,7 +25,7 @@ import {
   Loader2, FileText, Check, Trash2, Truck, Wallet, LayoutDashboard,
   FileSpreadsheet, AlertTriangle, ChevronLeft, ChevronRight,
   BarChart3, Download, MousePointerClick, MessageSquare, Send, Moon, Sun,
-  Info, Bell, User, Settings, Eye, EyeOff, TrendingDown, Zap,
+  Info, Bell, User, Settings, Eye, EyeOff, ClipboardCheck, TrendingDown, Zap,
   PieChart as PieChartIcon, Target, ArrowUpRight, ArrowDownRight, Home,
   ShoppingCart, ClipboardList, Sliders, TriangleAlert, Star, CircleDot,
   Minus, RefreshCw, SlidersHorizontal, MoreHorizontal, Factory, Warehouse,
@@ -7472,7 +7473,7 @@ const geminiChatWithTools = async ({ apiKey, system, history = [], question, too
 // ─── MAIN APP ─────────────────────────────────────────
 // access: { full: true } — everything; or { full: false, areas: ['gadish' | 'stockcount' | 'clothing'] } — only those screens
 // (the server enforces it too: such a user can read and write only the data of those screens)
-const AREA_TABS = { gadish: 'warehouses', stockcount: 'stockcount', clothing: 'clothing' };
+const AREA_TABS = { gadish: 'warehouses', stockcount: 'stockcount', clothing: 'clothing', yearcount: 'yearcount' };
 const App = ({ access = { full: true, areas: [] } }) => {
   const full = access.full !== false;
   const allowedTabs = full ? null : (access.areas || []).map(a => AREA_TABS[a]).filter(Boolean);
@@ -8798,6 +8799,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
     // "רכש וספקים" and "תכנון רכש" are one screen now; the old spend analytics stay reachable from "מחירי רכש".
     { id:'procurement', label:'רכש', icon:ShoppingCart, color:'text-orange-400' },
     { id:'stockcount', label:'ספירת מלאי', icon:ClipboardList, color:'text-emerald-400' },
+    { id:'yearcount', label:'ספירה שנתית', icon:ClipboardCheck, color:'text-emerald-500' },
     { id:'warehouses', label:'מחסנים', icon:Warehouse, color:'text-amber-400' },
     { id:'clothing', label:'ביגוד עובדים', icon:Shirt, color:'text-teal-400' },
     { id:'summary', label:'רווח והפסד', icon:BarChart3, color:'text-violet-400' },
@@ -8974,7 +8976,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
               )}
             </div>}
             {/* Quick date filters (the overview and stock count use their own fixed periods) */}
-            {full && availableDates.length>0 && activeTab!=='overview' && activeTab!=='warehouses' && activeTab!=='stockcount' && activeTab!=='clothing' && (
+            {full && availableDates.length>0 && activeTab!=='overview' && activeTab!=='warehouses' && activeTab!=='stockcount' && activeTab!=='yearcount' && activeTab!=='clothing' && (
               <div className={`hidden xl:flex items-center p-1 rounded-lg border gap-0.5 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-slate-100 border-slate-200'}`}>
                 {[[3,'3 חודשים'],['year','השנה'],[null,'הכל']].map(([f,l])=>(
                   <button key={l} onClick={()=>setQuickDate(f)} className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${isDarkMode?'text-slate-400 hover:bg-slate-700 hover:text-white':'text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-sm'}`}>{l}</button>
@@ -9093,6 +9095,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
 
           {/* Summary */}
           {activeTab==='stockcount' && <StockCountPage isDarkMode={isDarkMode}/>}
+          {activeTab==='yearcount' && <YearCountPage isDarkMode={isDarkMode} full={full} idbGet={idbGet}/>}
           {activeTab==='clothing' && <ClothingPage isDarkMode={isDarkMode}/>}
           {activeTab==='warehouses' && <GadishPage isDarkMode={isDarkMode} full={full} salesAvgDaily={gadishAvgDaily} costOf={full ? gadishCostOf : null} onOpenCard={full ? openProductCard : null}/>}
 

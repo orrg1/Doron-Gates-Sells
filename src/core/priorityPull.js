@@ -112,10 +112,11 @@ async function pullItems(forms, query) {
   const fam = pick(f, F.family), famCode = pick(f, F.familyCode), typ = pick(f, F.partType), avg = pick(f, F.avgCost),
     list = pick(f, F.listPrice), lastSale = pick(f, F.lastSale), lastBuy = pick(f, F.lastBuy), created = pick(f, F.created);
   const unitF = pick(f, F.invUnit), buyUnitF = pick(f, F.buyUnit), convF = pick(f, F.conv);
+  const bcF = pick(f, ['BARCODE']); // for scanning in the stock count
   const balSub = Object.keys(d.subforms || {}).find(n => /BAL/.test(n));
   const balField = balSub ? pick(d.subforms[balSub], F.balance) : null;
   const rows = await query('LOGPART', {
-    select: sel(sku, des, st, inv, sup, price, cur, min, moq, fam, famCode, typ, avg, list, lastSale, lastBuy, created, unitF, buyUnitF, convF),
+    select: sel(sku, des, st, inv, sup, price, cur, min, moq, fam, famCode, typ, avg, list, lastSale, lastBuy, created, unitF, buyUnitF, convF, bcF),
     expand: balSub && balField ? `${balSub}($select=${balField})` : '',
   });
   const out = [], extra = {};
@@ -137,6 +138,7 @@ async function pullItems(forms, query) {
       lastSale: lastSale ? iso(r[lastSale]) : '', lastBuy: lastBuy ? iso(r[lastBuy]) : '', created: created ? iso(r[created]) : '',
       ...(unitF && r[unitF] ? { unit: r[unitF] } : {}), ...(buyUnitF && r[buyUnitF] ? { buyUnit: r[buyUnitF] } : {}),
       ...(convF && numv(r[convF]) > 0 && numv(r[convF]) !== 1 ? { conv: numv(r[convF]) } : {}),
+      ...(bcF && r[bcF] ? { barcode: String(r[bcF]).trim() } : {}),
     };
     if (inv && r[inv] && r[inv] !== 'Y') continue;
     const bal = balSub && balField ? (r[balSub] || []).reduce((s, b) => s + numv(b[balField]), 0) : null;
