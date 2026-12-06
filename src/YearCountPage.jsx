@@ -124,13 +124,16 @@ const YearCountPage = ({ isDarkMode: dark, full = true, idbGet = null }) => {
     return () => { supabase.removeChannel(ch); };
   }, [sid]);
 
+  // local updates right away (realtime brings the same rows again — merged by id / item)
+  const putEntry = useCallback((row) => setEntries(prev => { const i = prev.findIndex(e => e.id === row.id); if (i < 0) return [...prev, row]; const n = prev.slice(); n[i] = { ...n[i], ...row }; return n; }), []);
+  const putItems = useCallback((list) => setItems(prev => { const n = prev.slice(); list.forEach(row => { const i = n.findIndex(x => x.k === row.k); if (i < 0) n.push(row); else n[i] = { ...n[i], ...row }; }); return n; }), []);
   const rows = useMemo(() => countRows({ items, book, entries }), [items, book, entries]);
   const card = `rounded-2xl border ${dark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'}`;
   const muted = dark ? 'text-slate-400' : 'text-slate-500', strong = dark ? 'text-slate-100' : 'text-slate-800';
   const btn = `inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold border ${dark ? 'border-slate-600 hover:bg-slate-700 text-slate-200' : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'}`;
   const primary = 'inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50';
   const input = `px-3 py-2 rounded-xl border text-sm ${dark ? 'bg-slate-900 border-slate-600 text-white' : 'bg-white border-slate-300'}`;
-  const ctx = { dark, card, muted, strong, btn, primary, input, me, full, session, rows, items, book, entries, setErr, loadSession, loadSessions, setSid, idbGet };
+  const ctx = { dark, card, muted, strong, btn, primary, input, me, full, session, rows, items, book, entries, setErr, loadSession, loadSessions, setSid, idbGet, putEntry, putItems };
 
   const tabs = [['count', 'ספירה', ClipboardCheck], ...(full ? [['manage', 'ניהול ובקרה', ListChecks], ['priority', 'פריוריטי', Upload]] : []), ['guide', 'הדרכה', BookOpen]];
   return (
@@ -221,7 +224,7 @@ const NewSession = ({ card, strong, muted, input, primary, btn, setErr, loadSess
 };
 
 // ── the counter's screen (phone first) ──
-const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, session, rows, entries, setErr }) => {
+const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, session, rows, entries, setErr, putEntry, putItems }) => {
   const zones = session.zones || [];
   const [zone, setZone] = useState(() => localStorage.getItem(ZONE_KEY) || '');
   useEffect(() => {
@@ -283,9 +286,9 @@ const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, ses
             {counting && <button type="button" className={btn} onClick={() => setAdding(true)}><Plus className="w-4 h-4" />הוספת פריט שלא ברשימה</button>}
           </div>
         )}
-        {pick && <EntryForm key={pick.k} item={pick} zone={zone} zoneName={zoneName} {...{ dark, muted, strong, btn, primary, input, counting, blindForMe, entries, me, setErr }}
+        {pick && <EntryForm key={pick.k} item={pick} zone={zone} zoneName={zoneName} {...{ dark, muted, strong, btn, primary, input, counting, blindForMe, entries, me, setErr, putEntry }}
           onDone={() => { setPick(null); setQ(''); }} onCancel={() => setPick(null)} />}
-        {adding && <AddItem {...{ dark, muted, btn, primary, input, session, me, setErr }} initial={q} onDone={(it) => { setAdding(false); if (it) setPick({ ...it, counted: null }); }} />}
+        {adding && <AddItem {...{ dark, muted, btn, primary, input, session, me, setErr }} initial={q} onDone={(it) => { setAdding(false); if (it) { putItems([it]); setPick({ ...it, counted: null }); } }} />}
       </div>
 
       {recounts.length > 0 && (
@@ -307,7 +310,7 @@ const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, ses
               return (
                 <li key={e.id} className="py-2 flex items-center gap-2 text-sm">
                   <span className="flex-1 min-w-0"><b className={strong}>{fmt(e.qty)}</b> · {r?.n || e.k} <span className={`text-xs ${muted}`}>{e.k} · {zoneName(e.zone)} · {when(e.at)}{e.round === 2 ? ' · חוזרת' : ''}{e.note ? ` · ${e.note}` : ''}</span></span>
-                  {counting && <button type="button" aria-label="מחיקת הספירה" title="מחיקה (נשמר בהיסטוריה)" onClick={async () => { if (!window.confirm?.('למחוק את הספירה הזו?')) return; const { error } = await supabase.from('count_entries').update({ deleted: true }).eq('id', e.id); if (error) setErr(error.message); }} className={`p-2 rounded-lg ${muted} hover:text-red-600`}><Trash2 className="w-4 h-4" /></button>}
+                  {counting && <button type="button" aria-label="מחיקת הספירה" title="מחיקה (נשמר בהיסטוריה)" onClick={async () => { if (!window.confirm?.('למחוק את הספירה הזו?')) return; const { error } = await supabase.from('count_entries').update({ deleted: true }).eq('id', e.id); if (error) setErr(error.message); else putEntry({ ...e, deleted: true }); }} className={`p-2 rounded-lg ${muted} hover:text-red-600`}><Trash2 className="w-4 h-4" /></button>}
                 </li>
               );
             })}
@@ -319,7 +322,7 @@ const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, ses
   );
 };
 
-const EntryForm = ({ item, zone, zoneName, dark, muted, strong, btn, primary, input, counting, blindForMe, entries, me, setErr, onDone, onCancel }) => {
+const EntryForm = ({ item, zone, zoneName, dark, muted, strong, btn, primary, input, counting, blindForMe, entries, me, setErr, putEntry, onDone, onCancel }) => {
   const [qty, setQty] = useState('');
   const [packs, setPacks] = useState('');
   const [note, setNote] = useState('');
@@ -333,9 +336,10 @@ const EntryForm = ({ item, zone, zoneName, dark, muted, strong, btn, primary, in
   const save = async (ev) => {
     ev.preventDefault(); if (!ok || busy) return;
     setBusy(true);
-    const { error } = await supabase.from('count_entries').insert({ session_id: item.session_id, k: item.k, zone, qty: total, round, by: me, note: note.trim() || null });
+    const { data, error } = await supabase.from('count_entries').insert({ session_id: item.session_id, k: item.k, zone, qty: total, round, by: me, note: note.trim() || null }).select('*').single();
     setBusy(false);
     if (error) { setErr(error.message); return; }
+    if (data) putEntry(data);
     onDone();
   };
   return (
@@ -392,7 +396,7 @@ const AddItem = ({ dark, muted, btn, primary, input, session, me, setErr, initia
 };
 
 // ── manager: progress, differences, recounts, approval ──
-const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, rows, entries, setErr, loadSessions, idbGet }) => {
+const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, rows, entries, setErr, loadSessions, idbGet, putItems }) => {
   const st = session.settings || {};
   const [filter, setFilter] = useState('diff');
   const [q, setQ] = useState('');
@@ -409,6 +413,7 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
       const { error } = await supabase.from('count_items').update(patch).eq('session_id', session.id).in('k', ks.slice(i, i + 200));
       if (error) { setErr(error.message); return; }
     }
+    putItems(ks.map(k => ({ k, ...patch })));
   };
   const counted = rows.filter(r => r.counted != null);
   const withDiff = counted.filter(r => r.diff);

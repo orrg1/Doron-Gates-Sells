@@ -136,7 +136,8 @@ export const pasteColumn = (docLines = [], rows = []) => {
     return { ...l, name: l.n || r?.n || '', qty, status: !r ? 'unknown' : r.counted == null ? 'uncounted' : dup ? 'dup' : 'ok', book: l.book ?? r?.book ?? null };
   });
   const inDoc = new Set(docLines.map(l => l.k));
-  const notInDoc = rows.filter(r => r.counted != null && r.counted !== 0 && !inDoc.has(r.k));
+  // counted but not in the form: Priority would keep its old balance for them (also a 0 count of an item Priority holds)
+  const notInDoc = rows.filter(r => r.counted != null && (r.counted !== 0 || (r.book ?? 0) !== 0) && !inDoc.has(r.k));
   return { lines, notInDoc, uncounted: lines.filter(l => l.status === 'uncounted').length, dups: lines.filter(l => l.status === 'dup').length };
 };
 
