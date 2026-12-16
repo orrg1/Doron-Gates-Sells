@@ -1738,9 +1738,11 @@ var procStatus = (p) => {
 };
 var procChip = (p) => {
   if (p.inactive) return { t: "\u05DE\u05D5\u05E6\u05E8 \u05DC\u05D0 \u05E4\u05E2\u05D9\u05DC \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9", k: "muted" };
+  if (p.orderBlocked === "kit") return { t: "\u05E2\u05E8\u05DB\u05D4 \u2014 \u05D4\u05D1\u05D9\u05E7\u05D5\u05E9 \u05E2\u05D5\u05D1\u05E8 \u05DC\u05E8\u05DB\u05D9\u05D1\u05D9\u05DD \u05E9\u05DC\u05D4 (\u05E2\u05E5 \u05DE\u05D5\u05E6\u05E8 \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9)", k: "muted" };
   if (p.orderBlocked === "mto") return { t: p.mtoAuto === "own" ? "\u05D9\u05D9\u05E6\u05D5\u05E8 \u05E2\u05E6\u05DE\u05D9 \u2014 \u05D4\u05DE\u05DC\u05D0\u05D9 \u05DC\u05D0 \u05DE\u05EA\u05E2\u05D3\u05DB\u05DF \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9, \u05D1\u05DC\u05D9 \u05D4\u05DE\u05DC\u05E6\u05EA \u05D4\u05D6\u05DE\u05E0\u05D4" : p.mtoAuto === "size" ? "\u05DC\u05E4\u05D9 \u05DE\u05D9\u05D3\u05D4 \u2014 \u05DC\u05D0 \u05DE\u05D7\u05D6\u05D9\u05E7\u05D9\u05DD \u05D1\u05DE\u05DC\u05D0\u05D9" : "\u05DC\u05E4\u05D9 \u05D4\u05D6\u05DE\u05E0\u05D4 \u2014 \u05D1\u05DC\u05D9 \u05DE\u05DC\u05D0\u05D9 \u05D5\u05D1\u05DC\u05D9 \u05D4\u05EA\u05E8\u05D0\u05D5\u05EA", k: "muted" };
   if (p.negativeStock != null) return { t: `\u05DE\u05DC\u05D0\u05D9 \u05E9\u05DC\u05D9\u05DC\u05D9 \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9 (${p.negativeStock}) \u2014 \u05DC\u05D1\u05D3\u05D5\u05E7; \u05D1\u05D7\u05D9\u05E9\u05D5\u05D1 \u05E0\u05E1\u05E4\u05E8 \u05DB-0`, k: "watch" };
   if (p.overdue) return { t: `\u05D4\u05D6\u05DE\u05E0\u05D4 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8 ${p.overdue.maxDays} \u05D9\u05DE\u05D9\u05DD`, k: "now" };
+  if (p.moqWarn) return { t: `\u05D4\u05E2\u05D9\u05D2\u05D5\u05DC \u05DC${p.moqWarn.by === "moq" ? "\u05DB\u05DE\u05D5\u05EA \u05DE\u05D9\u05E0\u05D9\u05DE\u05D5\u05DD" : "\u05D0\u05E8\u05D9\u05D6\u05D5\u05EA"} \u05DE\u05D5\u05E1\u05D9\u05E3 ${p.moqWarn.extra} \u05D9\u05D7\u05F3 \u2014 ${p.moqWarn.months != null ? `\u05DE\u05DC\u05D0\u05D9 \u05DC-${p.moqWarn.months} \u05D7\u05D5\u05D3\u05E9\u05D9\u05DD` : "\u05D1\u05DC\u05D9 \u05DE\u05DB\u05D9\u05E8\u05D5\u05EA"}`, k: "watch" };
   if (p.shortNowCoveredByPO) return { t: "\u05D7\u05E1\u05E8 \u05E2\u05DB\u05E9\u05D9\u05D5 \xB7 \u05DE\u05DB\u05D5\u05E1\u05D4 \u05D1\u05D4\u05D6\u05DE\u05E0\u05D4", k: "watch" };
   if (p.priceChangePct != null && Math.abs(p.priceChangePct) >= 3) return { t: `\u05DE\u05D7\u05D9\u05E8 \u05E7\u05E0\u05D9\u05D4 ${p.priceChangePct > 0 ? "\u05E2\u05DC\u05D4" : "\u05D9\u05E8\u05D3"} ${Math.abs(p.priceChangePct).toFixed(0)}%`, k: p.priceChangePct > 0 ? "watch" : "muted" };
   if (p.demandNote?.dir === "usage") return { t: `\u05E0\u05E6\u05E8\u05DA \u05D2\u05DD \u05DC\u05D9\u05D9\u05E6\u05D5\u05E8 \u2014 ~${Math.round(p.demandNote.perMonth)} \u05D1\u05D7\u05D5\u05D3\u05E9 (\u05DC\u05E4\u05D9 \u05D4\u05DE\u05DC\u05D0\u05D9)`, k: "watch" };
@@ -1751,14 +1753,33 @@ var procChip = (p) => {
   if (p.effectiveCoverMonths != null && p.effectiveCoverMonths > 12) return { t: `\u05DE\u05DC\u05D0\u05D9 \u05DC-${Math.round(p.effectiveCoverMonths)} \u05D7\u05D5\u05D3\u05E9\u05D9\u05DD`, k: "muted" };
   return null;
 };
+var explodeKits = (salesData = [], bom = {}) => {
+  if (!bom || !Object.keys(bom).length) return salesData;
+  const out = salesData.slice();
+  salesData.forEach((row) => {
+    const parts = row.sku ? bom[row.sku] : null;
+    if (!parts || !parts.length || !(row.quantity || row.total)) return;
+    const totQ = parts.reduce((a, c) => a + (c.q || 0), 0) || 1;
+    parts.forEach((c) => {
+      if (!c.k || !(c.q > 0)) return;
+      out.push({ sku: c.k, description: c.n || c.k, date: row.date, quantity: (row.quantity || 0) * c.q * (1 + (c.scrap || 0) / 100), total: (row.total || 0) * c.q / totQ, viaKit: row.sku });
+    });
+  });
+  return out;
+};
 var computeProducts = (ctx) => {
-  const { salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {} } = ctx;
+  const { bom = {}, moqPriority = {} } = ctx;
+  const salesData = explodeKits(ctx.salesData || [], bom);
+  const moqMap = { ...moqPriority, ...ctx.moqMap || {} };
+  const { excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {} } = ctx;
   if (!salesData.length) return [];
   const map = {};
   salesData.forEach((row) => {
     const key = row.sku || row.description;
     if (!key) return;
-    if (!map[key]) map[key] = { sku: row.sku || "", name: row.description || key, monthlyData: {}, monthlyRev: {}, totalQty: 0, totalRev: 0 };
+    if (!map[key]) map[key] = { sku: row.sku || "", name: row.description || key, monthlyData: {}, monthlyRev: {}, totalQty: 0, totalRev: 0, kitQty: 0 };
+    if (row.viaKit) map[key].kitQty += row.quantity || 0;
+    else if (row.description && map[key].name === key) map[key].name = row.description;
     map[key].totalQty += row.quantity || 0;
     map[key].totalRev += row.total || 0;
     if (row.date) {
@@ -1797,7 +1818,8 @@ var computeProducts = (ctx) => {
   const MONTH_ABBR = ["\u05D9\u05E0\u05D5", "\u05E4\u05D1\u05E8", "\u05DE\u05E8\u05E5", "\u05D0\u05E4\u05E8", "\u05DE\u05D0\u05D9", "\u05D9\u05D5\u05E0", "\u05D9\u05D5\u05DC", "\u05D0\u05D5\u05D2", "\u05E1\u05E4\u05D8", "\u05D0\u05D5\u05E7", "\u05E0\u05D5\u05D1", "\u05D3\u05E6\u05DE"];
   const lastMonthStr = allMonths[allMonths.length - 1] || "";
   const lastMonIdx = MONTH_ABBR.indexOf(lastMonthStr.split("-")[0]);
-  const nextMonIdx = lastMonIdx !== -1 ? (lastMonIdx + 1) % 12 : -1;
+  const nowD = /* @__PURE__ */ new Date(), runKey = `${MONTH_ABBR[nowD.getMonth()]}-${String(nowD.getFullYear()).slice(2)}`;
+  const nextMonIdx = lastMonIdx === -1 ? -1 : lastMonthStr === runKey ? lastMonIdx : (lastMonIdx + 1) % 12;
   return sorted.map((p) => {
     const key = p.sku || p.name;
     const firstActiveIdx = allMonths.findIndex((m) => (p.monthlyDataWindow[m] || 0) > 0);
@@ -1955,9 +1977,17 @@ var computeProducts = (ctx) => {
     const customSize = /במידות|באורך\s*0{3,}|\b0{4}\s*מ"?מ/.test(String(p.name || ""));
     const mtoAuto = !orderBlocked && mark !== "keep" && (currentStock == null || currentStock <= 0) && (ownMade || customSize) ? ownMade ? "own" : "size" : null;
     if (mtoAuto) orderBlocked = "mto";
+    const isKit = !!(bom[p.sku] && bom[p.sku].length);
+    if (isKit && !orderBlocked) orderBlocked = "kit";
     const plan = calcOrderPlan({ avgMonthly: demandMonthly, stdDev, abc: p.abc, leadTime: effectiveLeadTime, leadTimeStd: lf.std, monthsToStock, seasonalityIdx, seasonalityReliable, nextMonIdx, effectiveStock, minStock, moq, pack: packSize || 1 });
     const { suggestedOrderRaw, suggestedOrderFlat, safetyStock, projectedDemand, serviceLevel, seasonalApplied } = plan;
     const suggestedOrder = orderBlocked ? 0 : plan.suggestedOrder;
+    const roundUp = suggestedOrder > 0 ? suggestedOrder - (plan.suggestedOrderRaw || 0) : 0;
+    const moqExcessMonths = roundUp > 0 ? demandMonthly > 0 ? roundUp / demandMonthly : Infinity : 0;
+    const moqWarn = moqExcessMonths > 12 ? { extra: roundUp, months: Number.isFinite(moqExcessMonths) ? Math.round(moqExcessMonths) : null, by: moq && moq > 0 ? "moq" : "pack" } : null;
+    const target = projectedDemand + plan.buffer;
+    const overTarget = currentStock != null ? Math.floor(effectiveStock - target) : 0;
+    const postponeQty = incomingQty > 0 && overTarget > 0 ? Math.min(incomingQty, overTarget) : 0;
     const orderCost = suggestedOrder > 0 && unitCost ? suggestedOrder * unitCost : null;
     const orderCostOriginal = suggestedOrder > 0 && unitCostOriginal ? suggestedOrder * unitCostOriginal : null;
     const riskOf = (stock, covM) => stock <= 0 ? "critical" : covM < effectiveLeadTime ? "critical" : (minStock ? stock < minStock : covM < monthsToStock) ? "low" : "ok";
@@ -1976,6 +2006,12 @@ var computeProducts = (ctx) => {
     out.orderBlocked = orderBlocked;
     out.orderMark = mark;
     out.mtoAuto = mtoAuto;
+    out.moqWarn = orderBlocked ? null : moqWarn;
+    out.isKit = isKit;
+    out.kitQty = p.kitQty || 0;
+    out.moqFromPriority = moqPriority[p.sku] != null && (ctx.moqMap || {})[p.sku] == null;
+    out.planTarget = target;
+    out.postponeQty = postponeQty;
     out.demandMonthly = demandMonthly;
     out.demandNote = demandNote;
     out.last3Avg = last3Avg;
@@ -2010,7 +2046,9 @@ var computeProducts = (ctx) => {
     return out;
   });
 };
-var enrichOrders = ({ openOrders = [], currencyMap = {}, exchangeRates = {}, costMap = {}, leadFor = null }) => openOrders.map((o) => {
+var STALE_PO_DAYS = 180;
+var poLineKey = (o) => `${o.poNumber || ""}|${o.productKey || o.productName || ""}`;
+var enrichOrders = ({ openOrders = [], currencyMap = {}, exchangeRates = {}, costMap = {}, leadFor = null, shipByPo = {}, exclude = {}, inactiveSkus = null }) => openOrders.map((o) => {
   const currency = currencyMap[o.productKey] ?? currencyMap[o.productName] ?? null;
   const isForeign = currency && currency !== "ILS";
   const rate = !isForeign ? 1 : exchangeRates?.[currency] > 0 ? exchangeRates[currency] : null;
@@ -2031,9 +2069,48 @@ var enrichOrders = ({ openOrders = [], currencyMap = {}, exchangeRates = {}, cos
       grace = 30;
     }
   }
-  const isOverdue = !!expectedDt && (today - expectedDt) / DAY_MS > grace && o.status !== "received";
+  let expectedSrc = parseFlexDate(o.expectedDate) ? "priority" : expectedEst ? "lead" : "";
+  const ship = o.poNumber ? shipByPo[o.poNumber] : null;
+  const shipArrived = !!(ship && (ship.received || ship.stage?.idx === 3));
+  let shipRef = null;
+  if (ship && !parseFlexDate(o.expectedDate)) {
+    shipRef = { id: ship.id, cont: ship.cont || ship.track || "", arr: ship.arr || "", dep: ship.dep || "", arrived: shipArrived, manual: ship.src === "manual" };
+    if (!shipArrived && ship.arr) {
+      expectedDt = parseFlexDate(ship.arr);
+      grace = 7;
+      expectedSrc = "ship";
+      expectedEst = `${String(expectedDt.getDate()).padStart(2, "0")}/${String(expectedDt.getMonth() + 1).padStart(2, "0")}/${expectedDt.getFullYear()}`;
+    }
+  }
+  const isOverdue = !shipArrived && !!expectedDt && (today - expectedDt) / DAY_MS > grace && o.status !== "received";
   const daysLate = isOverdue ? Math.round((today - expectedDt) / DAY_MS) : 0;
-  return { ...o, currency, valueILS, costCurrencyBlocked, costConverted: costUsable && isForeign ? currency : null, unitPriceOriginal, catalogCost, poPriceDiffPct, isOverdue, daysLate, expectedEst, overdueEstimated: isOverdue && !!expectedEst };
+  const started = parseFlexDate(o.sentDate) || parseFlexDate(o.orderDate);
+  const ageDays = started ? Math.round((today - started) / DAY_MS) : null;
+  const lineKey = poLineKey(o);
+  const stale = o.status !== "received" && ageDays != null && ageDays > STALE_PO_DAYS && !(ship && !shipArrived);
+  const excluded = !!exclude[lineKey];
+  const inactiveItem = !!(inactiveSkus && inactiveSkus.has(o.productKey));
+  return {
+    ...o,
+    currency,
+    valueILS,
+    costCurrencyBlocked,
+    costConverted: costUsable && isForeign ? currency : null,
+    unitPriceOriginal,
+    catalogCost,
+    poPriceDiffPct,
+    isOverdue,
+    daysLate,
+    expectedEst,
+    expectedSrc,
+    shipRef,
+    overdueEstimated: isOverdue && expectedSrc === "lead",
+    ageDays,
+    stale,
+    excluded,
+    lineKey,
+    inactiveItem
+  };
 });
 var overdueByProductOf = (ordersEnriched) => {
   const m = {};
@@ -2045,9 +2122,9 @@ var overdueByProductOf = (ordersEnriched) => {
   });
   return m;
 };
-var incomingMapOf = (openOrders) => {
+var incomingMapOf = (openOrders, exclude = {}) => {
   const map = {};
-  openOrders.filter((o) => o.status !== "received").forEach((o) => {
+  openOrders.filter((o) => o.status !== "received" && !exclude[poLineKey(o)]).forEach((o) => {
     const k = o.productKey || o.productName;
     map[k] = (map[k] || 0) + (o.orderedQty || 0);
   });
@@ -2266,7 +2343,10 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
   });
   const leadStats = supplierLeadTimes({ purchaseLines, poMeta: sets.procPoMeta || {}, transitBySupplier, sinceIso: iso2(now - 540 * DAY_MS) });
   const leadFor = makeLeadFor({ leadStats, importSuppliers: importSuppliersOf(purchaseLines), leadTimeMap: app.procurementLeadTime || {}, leadAddTransit: app.procLeadAddTransit || {}, leadTime: app.procDefaultLeadTime != null && Number.isFinite(Number(app.procDefaultLeadTime)) ? Number(app.procDefaultLeadTime) : 1 });
-  const ordersEnriched = enrichOrders({ openOrders, currencyMap, exchangeRates, costMap, leadFor });
+  const shipsAll = shipments.map((s) => withShipSups({ ...s, matched: supOf(s), stage: shipmentStage(s, today), delayDays: s.change ? Math.round(daysBetween(s.change.from, s.change.to)) : 0 }, app.procShipExtraSups || {}));
+  const links = linkShipmentsToPOs({ shipments: shipsAll, orders: openOrders, manual: app.procShipPoLinks || {} });
+  const poExclude = app.procPoExclude || {};
+  const ordersEnriched = enrichOrders({ openOrders, currencyMap, exchangeRates, costMap, leadFor, shipByPo: links.shipByPo, exclude: poExclude, inactiveSkus: inactive });
   const purchBySku = {}, lastSupBySku = {};
   purchaseLines.forEach((l) => {
     if (l.junk) return;
@@ -2274,6 +2354,8 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
     if (!lastSupBySku[l.k]) lastSupBySku[l.k] = l;
   });
   const productsAll = computeProducts({
+    bom: app.procBom?.kits || {},
+    moqPriority: app.procSupInfo?.moq || {},
     usageBySku: usageFromSnapshots({ stockHistory: sets.stockHistory, purchaseLines, salesLines }),
     salesData,
     excludeCurrentMonth: app.excludeCurrentMonth !== false,
@@ -2291,7 +2373,7 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
     costHistory: app.procurementCostHistory || {},
     purchBySku,
     leadFor,
-    incomingMap: incomingMapOf(openOrders),
+    incomingMap: incomingMapOf(openOrders, poExclude),
     overdueByProduct: overdueByProductOf(ordersEnriched),
     moqMap: app.procurementMOQ || {},
     monthsToStock: Number(app.procMonthsToStock) || 2,
@@ -2376,9 +2458,7 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
       });
       const blocked = new Set(products.filter((p) => p.orderBlocked).map((p) => p.sku));
       const pc = Object.values(priceCheck(hist, { now, poPrice, catalog, names })).filter((x) => !blocked.has(x.k));
-      const shipsAll = shipments.map((s) => withShipSups({ ...s, matched: supOf(s), stage: shipmentStage(s, today), delayDays: s.change ? Math.round(daysBetween(s.change.from, s.change.to)) : 0 }, app.procShipExtraSups || {}));
       const active = shipsAll.filter((s) => s.stage.idx <= 2);
-      const links = linkShipmentsToPOs({ shipments: shipsAll, orders: ordersEnriched, manual: app.procShipPoLinks || {} });
       const arriving = active.filter((s) => s.arr && s.arr >= today && s.arr <= wk);
       const inTransit = active.map((s) => ({
         id: s.id,
@@ -2440,6 +2520,18 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
       ships: delayed.map((s) => ({ id: s.id, cont: s.cont, file: s.file || "", sup: s.sup, arr: s.arr, from: s.change?.from, delayDays: s.delayDays }))
     },
     lateShips,
+    // open PO lines to look at: half a year old with no shipment, or an item that is inactive in Priority
+    poIssues: {
+      stale: ordersEnriched.filter((o) => o.stale && !o.excluded).map((o) => ({ po: o.poNumber, sup: o.supplier, k: o.productKey, name: o.productName, qty: o.orderedQty, days: o.ageDays })).sort((a, b) => b.days - a.days),
+      inactive: ordersEnriched.filter((o) => o.inactiveItem && o.status !== "received").map((o) => ({ po: o.poNumber, sup: o.supplier, k: o.productKey, name: o.productName, qty: o.orderedQty }))
+    },
+    // stock + open orders already above the plan: part of the open orders can wait
+    postpone: products.filter((p) => p.postponeQty > 0 && !p.orderBlocked).map((p) => ({ k: p.sku || p.key, name: p.name, sup: p.supplier || "", qty: p.postponeQty, value: p.unitCost ? Math.round(p.postponeQty * p.unitCost) : null })).sort((a, b) => (b.value || 0) - (a.value || 0)),
+    // what the plan expects each product to sell in the first month it covers (saved once a month for the accuracy check)
+    forecastSource: productsAll.filter((p) => !p.inactive && !p.isKit && p.sku && (p.demandMonthly >= 1 || /^[AB]/.test(p.abc || "")) && p.demandMonthly > 0).map((p) => {
+      const f = p.seasonalityReliable && p.nextMonIdx >= 0 ? Math.max(0.5, Math.min(2, p.seasonalityIdx[p.nextMonIdx] || 1)) : 1;
+      return { k: p.sku, plan: Math.round(p.demandMonthly * f * 10) / 10, fc: p.forecastNext };
+    }),
     week,
     productsUp: productMoves.up.slice(0, 10),
     productsDown: productMoves.down.slice(0, 6),
@@ -2537,7 +2629,7 @@ var renderDigestHtml = (d, { siteUrl }) => {
     <tr><td style="background:#0f172a;color:#fff;padding:18px 22px"><div style="font-size:18px;font-weight:bold">\u05E1\u05D9\u05DB\u05D5\u05DD \u05E9\u05D1\u05D5\u05E2\u05D9 \u2014 \u05E8\u05DB\u05E9 \u05D5\u05DE\u05DB\u05D9\u05E8\u05D5\u05EA</div>
       <div style="font-size:12px;opacity:.75;margin-top:4px">${esc(isoToDisplay(d.today))}${d.syncAt ? ` \xB7 \u05E0\u05EA\u05D5\u05E0\u05D9 Priority \u05DE-${esc(new Date(d.syncAt).toLocaleString("he-IL", { timeZone: "Asia/Jerusalem", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }))}` : ""}</div></td></tr>
     ${sec("\u05DE\u05D4 \u05DC\u05D4\u05D6\u05DE\u05D9\u05DF \u05D4\u05E9\u05D1\u05D5\u05E2", p(`<b>${d.toOrderNow}</b> \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05DC\u05D4\u05D6\u05DE\u05D9\u05DF \u05E2\u05DB\u05E9\u05D9\u05D5 \xB7 \u05E9\u05D5\u05D5\u05D9 \u05DE\u05E9\u05D5\u05E2\u05E8 \u05E9\u05DC \u05DB\u05DC \u05D4\u05D4\u05DE\u05DC\u05E6\u05D5\u05EA <b>${ils(d.toOrderTotal)}</b>`) + p("<b>\u05DC\u05D4\u05D6\u05DE\u05D9\u05DF \u05DE\u05E1\u05E4\u05E7\u05D9\u05DD</b>") + table(["\u05E1\u05E4\u05E7", "\u05DE\u05D5\u05E6\u05E8\u05D9\u05DD", "\u05D3\u05D7\u05D5\u05E3", "\u05E9\u05D5\u05D5\u05D9 \u05DE\u05E9\u05D5\u05E2\u05E8", "\u05D6\u05DE\u05DF \u05D0\u05E1\u05E4\u05E7\u05D4"], d.toOrder.slice(0, 12).map((s) => [esc(s.name), s.n, s.now ? `<b style="color:#C8322B">${s.now}</b>` : "\u2014", s.value ? ils(s.value) : "\u2014", `${s.lead} \u05D7\u05F3`])) + ((d.toMakeList || []).length ? '<div style="height:12px"></div>' + p(`<b>\u05DC\u05D9\u05D9\u05E6\u05D5\u05E8</b> \u2014 ${d.toMake} \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD${d.toMakeNow ? ` (\u05DE\u05D4\u05DD <b style="color:#C8322B">${d.toMakeNow}</b> \u05D3\u05D7\u05D5\u05E4\u05D9\u05DD)` : ""}`) + table(["\u05DE\u05D5\u05E6\u05E8", "\u05DE\u05DC\u05D0\u05D9", "\u05DE\u05E1\u05E4\u05D9\u05E7 \u05DC", "\u05DC\u05D9\u05D9\u05E6\u05E8"], d.toMakeList.map((x) => [`${x.now ? '<b style="color:#C8322B">\u25CF</b> ' : ""}${prodLink(siteUrl, x.name, x.k || x.sku)}<br><span style="color:#94a3b8;font-size:11px">${esc(x.sku || "")}</span>`, x.stock ?? "\u2014", x.coverDays == null ? "\u2014" : `${x.coverDays} \u05D9\u05DE\u05D9\u05DD`, `<b>${(x.qty || 0).toLocaleString("en-US")}</b>`])) + (d.toMake > d.toMakeList.length ? p(`<span style="font-size:12px;color:#64748b">\u05D5\u05E2\u05D5\u05D3 ${d.toMake - d.toMakeList.length} \u2014 \u05D1\u05D0\u05EA\u05E8</span>`) : "") : ""), proc)}
-    ${sec("\u05DE\u05D4 \u05D1\u05D3\u05E8\u05DA \u2014 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8 \u05D5\u05E0\u05D3\u05D7\u05D4", p(`\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05E8\u05DB\u05E9 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8: <b>${d.latePOLines}</b> \u05E9\u05D5\u05E8\u05D5\u05EA`) + table(["\u05E1\u05E4\u05E7", "\u05E9\u05D5\u05E8\u05D5\u05EA", "\u05D0\u05D9\u05D7\u05D5\u05E8 \u05DE\u05E8\u05D1\u05D9", "\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA"], d.latePOs.slice(0, 8).map((s) => [esc(s.name), s.lines, `${s.maxDays} \u05D9\u05DE\u05D9\u05DD${s.est ? " (\u05DE\u05E9\u05D5\u05E2\u05E8)" : ""}`, esc(s.pos.slice(0, 4).join(", "))])) + (d.delayed.length ? '<div style="height:10px"></div>' + table(["\u05DE\u05DB\u05D5\u05DC\u05D4 / \u05EA\u05D9\u05E7", "\u05E1\u05E4\u05E7", "\u05D4\u05D2\u05E2\u05D4", "\u05E0\u05D3\u05D7\u05D4"], d.delayed.map((s) => [contCell(s), esc(s.sup), esc(isoToDisplay(s.arr)), `${s.delayDays} \u05D9\u05DE\u05D9\u05DD (\u05D4\u05D9\u05D4 ${esc(isoToDisplay(s.from))})`])) : "") + ((d.lateShips || []).length ? '<div style="height:10px"></div>' + p(`<b>\u05DE\u05E9\u05DC\u05D5\u05D7\u05D9\u05DD \u05D9\u05D3\u05E0\u05D9\u05D9\u05DD (\u05D0\u05D5\u05D5\u05D9\u05E8\u05D9 / \u05E9\u05DC\u05D9\u05D7\u05D5\u05D9\u05D5\u05EA) \u05E9\u05E2\u05D1\u05E8 \u05DE\u05D5\u05E2\u05D3 \u05D4\u05D4\u05D2\u05E2\u05D4 \u05E9\u05DC\u05D4\u05DD \u05D5\u05DC\u05D0 \u05E1\u05D5\u05DE\u05E0\u05D5 \u05E9\u05D4\u05D2\u05D9\u05E2\u05D5:</b> ${d.lateShips.length}`) + table(["\u05E1\u05E4\u05E7", "\u05D7\u05D1\u05E8\u05D4 / \u05DE\u05E1\u05E4\u05E8 \u05DE\u05E2\u05E7\u05D1", "\u05E9\u05DC\u05D1", "\u05D4\u05D9\u05D4 \u05D0\u05DE\u05D5\u05E8 \u05DC\u05D4\u05D2\u05D9\u05E2"], d.lateShips.slice(0, 10).map((x) => [esc(x.sup || "\u2014"), `${esc(x.carrier || "")} <span style="font-family:monospace">${esc(x.track || "")}</span>`, esc(x.status || ""), `${esc(isoToDisplay(x.arr))} (\u05DC\u05E4\u05E0\u05D9 ${x.days} \u05D9\u05DE\u05D9\u05DD)`])) : ""), proc)}
+    ${sec("\u05DE\u05D4 \u05D1\u05D3\u05E8\u05DA \u2014 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8 \u05D5\u05E0\u05D3\u05D7\u05D4", p(`\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05E8\u05DB\u05E9 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8: <b>${d.latePOLines}</b> \u05E9\u05D5\u05E8\u05D5\u05EA`) + table(["\u05E1\u05E4\u05E7", "\u05E9\u05D5\u05E8\u05D5\u05EA", "\u05D0\u05D9\u05D7\u05D5\u05E8 \u05DE\u05E8\u05D1\u05D9", "\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA"], d.latePOs.slice(0, 8).map((s) => [esc(s.name), s.lines, `${s.maxDays} \u05D9\u05DE\u05D9\u05DD${s.est ? " (\u05DE\u05E9\u05D5\u05E2\u05E8)" : ""}`, esc(s.pos.slice(0, 4).join(", "))])) + (d.delayed.length ? '<div style="height:10px"></div>' + table(["\u05DE\u05DB\u05D5\u05DC\u05D4 / \u05EA\u05D9\u05E7", "\u05E1\u05E4\u05E7", "\u05D4\u05D2\u05E2\u05D4", "\u05E0\u05D3\u05D7\u05D4"], d.delayed.map((s) => [contCell(s), esc(s.sup), esc(isoToDisplay(s.arr)), `${s.delayDays} \u05D9\u05DE\u05D9\u05DD (\u05D4\u05D9\u05D4 ${esc(isoToDisplay(s.from))})`])) : "") + ((d.lateShips || []).length ? '<div style="height:10px"></div>' + p(`<b>\u05DE\u05E9\u05DC\u05D5\u05D7\u05D9\u05DD \u05D9\u05D3\u05E0\u05D9\u05D9\u05DD (\u05D0\u05D5\u05D5\u05D9\u05E8\u05D9 / \u05E9\u05DC\u05D9\u05D7\u05D5\u05D9\u05D5\u05EA) \u05E9\u05E2\u05D1\u05E8 \u05DE\u05D5\u05E2\u05D3 \u05D4\u05D4\u05D2\u05E2\u05D4 \u05E9\u05DC\u05D4\u05DD \u05D5\u05DC\u05D0 \u05E1\u05D5\u05DE\u05E0\u05D5 \u05E9\u05D4\u05D2\u05D9\u05E2\u05D5:</b> ${d.lateShips.length}`) + table(["\u05E1\u05E4\u05E7", "\u05D7\u05D1\u05E8\u05D4 / \u05DE\u05E1\u05E4\u05E8 \u05DE\u05E2\u05E7\u05D1", "\u05E9\u05DC\u05D1", "\u05D4\u05D9\u05D4 \u05D0\u05DE\u05D5\u05E8 \u05DC\u05D4\u05D2\u05D9\u05E2"], d.lateShips.slice(0, 10).map((x) => [esc(x.sup || "\u2014"), `${esc(x.carrier || "")} <span style="font-family:monospace">${esc(x.track || "")}</span>`, esc(x.status || ""), `${esc(isoToDisplay(x.arr))} (\u05DC\u05E4\u05E0\u05D9 ${x.days} \u05D9\u05DE\u05D9\u05DD)`])) : "") + ((d.poIssues?.stale || []).length ? '<div style="height:10px"></div>' + p(`<b>\u05E9\u05D5\u05E8\u05D5\u05EA \u05E4\u05EA\u05D5\u05D7\u05D5\u05EA \u05D9\u05D5\u05EA\u05E8 \u05DE\u05D7\u05E6\u05D9 \u05E9\u05E0\u05D4 \u05D1\u05DC\u05D9 \u05DE\u05E9\u05DC\u05D5\u05D7 \u05D1\u05D3\u05E8\u05DA</b> \u2014 \u05E2\u05D3\u05D9\u05D9\u05DF \u05E0\u05E1\u05E4\u05E8\u05D5\u05EA \u05DB"\u05D1\u05D3\u05E8\u05DA"; \u05D0\u05DD \u05DC\u05D0 \u05D9\u05D2\u05D9\u05E2\u05D5, \u05DC\u05E1\u05DE\u05DF \u05D1\u05D0\u05EA\u05E8 "\u05DC\u05D0 \u05DC\u05E1\u05E4\u05D5\u05E8": ${d.poIssues.stale.length}`) + table(["\u05D4\u05D6\u05DE\u05E0\u05D4", "\u05E1\u05E4\u05E7", "\u05DE\u05D5\u05E6\u05E8", "\u05DB\u05DE\u05D5\u05EA", "\u05E4\u05EA\u05D5\u05D7\u05D4"], d.poIssues.stale.slice(0, 8).map((x) => [esc(x.po || ""), esc(x.sup || ""), esc(x.name || x.k), x.qty ?? "\u2014", `${x.days} \u05D9\u05DE\u05D9\u05DD`])) : "") + ((d.poIssues?.inactive || []).length ? '<div style="height:10px"></div>' + p(`<b style="color:#C8322B">\u05DE\u05D5\u05E6\u05E8 \u05DC\u05D0 \u05E4\u05E2\u05D9\u05DC \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9 \u05D1\u05D4\u05D6\u05DE\u05E0\u05D4 \u05E4\u05EA\u05D5\u05D7\u05D4:</b> ${d.poIssues.inactive.length}`) + table(["\u05D4\u05D6\u05DE\u05E0\u05D4", "\u05E1\u05E4\u05E7", "\u05DE\u05D5\u05E6\u05E8", "\u05DB\u05DE\u05D5\u05EA"], d.poIssues.inactive.slice(0, 8).map((x) => [esc(x.po || ""), esc(x.sup || ""), `${esc(x.name || "")}<br><span style="color:#94a3b8;font-size:11px">${esc(x.k || "")}</span>`, x.qty ?? "\u2014"])) : "") + ((d.postpone || []).length ? '<div style="height:10px"></div>' + p(`<b>\u05D0\u05E4\u05E9\u05E8 \u05DC\u05D3\u05D7\u05D5\u05EA</b> \u2014 \u05D4\u05DE\u05DC\u05D0\u05D9 \u05D5\u05D4\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05D4\u05E4\u05EA\u05D5\u05D7\u05D5\u05EA \u05DB\u05D1\u05E8 \u05DE\u05E2\u05DC \u05DE\u05D4 \u05E9\u05D4\u05EA\u05DB\u05E0\u05D5\u05DF \u05E6\u05E8\u05D9\u05DA: ${d.postpone.length} \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD, \u05E9\u05D5\u05D5\u05D9 ${ils(d.postpone.reduce((a, x) => a + (x.value || 0), 0))}`) + table(["\u05DE\u05D5\u05E6\u05E8", "\u05E1\u05E4\u05E7", "\u05D0\u05E4\u05E9\u05E8 \u05DC\u05D3\u05D7\u05D5\u05EA", "\u05E9\u05D5\u05D5\u05D9"], d.postpone.slice(0, 8).map((x) => [esc(x.name), esc(x.sup || "\u2014"), `${x.qty} \u05D9\u05D7\u05F3`, x.value ? ils(x.value) : "\u2014"])) : ""), proc)}
     ${sec("\u05D4\u05EA\u05D9\u05D9\u05E7\u05E8\u05D5\u05D9\u05D5\u05EA \u05D1\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05E1\u05E4\u05E7 \u05D4\u05E9\u05D1\u05D5\u05E2", table(["\u05DE\u05D5\u05E6\u05E8", "\u05E1\u05E4\u05E7", "\u05E7\u05D5\u05D3\u05DD", "\u05E2\u05DB\u05E9\u05D9\u05D5", "\u05E9\u05D9\u05E0\u05D5\u05D9"], d.priceUps.map((x) => [prodLink(siteUrl, x.name, x.k || x.sku), esc(x.s), `${x.prevP} ${esc(x.cur)}`, `<b>${x.p} ${esc(x.cur)}</b>`, `<b style="color:#C8322B">${pctS(x.pct)}</b>`])), proc)}
     ${sec("\u05DE\u05DC\u05D0\u05D9 \u05E2\u05D5\u05D3\u05E3", p(`\u05DB\u05E1\u05E3 \u05E9\u05D9\u05D5\u05E9\u05D1 \u05D1\u05DE\u05DC\u05D0\u05D9 \u05E2\u05D5\u05D3\u05E3: <b>${ils(d.excessValue)}</b> \xB7 \u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05E4\u05EA\u05D5\u05D7\u05D5\u05EA \u05E2\u05DC \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05D1\u05E2\u05D5\u05D3\u05E3: <b>${d.excessPOCount}</b>`) + table(["\u05DE\u05D5\u05E6\u05E8", "\u05E1\u05E4\u05E7", "\u05D1\u05D4\u05D6\u05DE\u05E0\u05D4 \u05DE\u05D9\u05D5\u05EA\u05E8\u05EA", "\u05E9\u05D5\u05D5\u05D9"], d.excessPOs.map((x) => [prodLink(siteUrl, x.name, x.k || x.sku), esc(x.supplier || "\u2014"), `${x.poExcess} \u05D9\u05D7\u05F3`, x.value ? ils(x.value) : "\u2014"])), proc)}
     ${sec("\u05DE\u05DB\u05D9\u05E8\u05D5\u05EA", p(`7 \u05D4\u05D9\u05DE\u05D9\u05DD \u05D4\u05D0\u05D7\u05E8\u05D5\u05E0\u05D9\u05DD: <b>${ils(d.week.v)}</b>${d.week.lastYear ? ` \xB7 \u05D0\u05D5\u05EA\u05D5 \u05E9\u05D1\u05D5\u05E2 \u05D0\u05E9\u05EA\u05E7\u05D3 ${ils(d.week.lastYear)} (<b>${pctS((d.week.v / d.week.lastYear - 1) * 100)}</b>)` : ""}`) + ((d.productsUp || []).length ? '<div style="height:6px"></div>' + p("<b>\u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05D1\u05E2\u05DC\u05D9\u05D9\u05D4</b> \u2014 \u05E0\u05DE\u05DB\u05E8 \u05D1-30 \u05D4\u05D9\u05DE\u05D9\u05DD \u05D4\u05D0\u05D7\u05E8\u05D5\u05E0\u05D9\u05DD \u05DE\u05D5\u05DC \u05D4\u05DE\u05DE\u05D5\u05E6\u05E2 \u05D4\u05D7\u05D5\u05D3\u05E9\u05D9 \u05D4\u05E8\u05D2\u05D9\u05DC \u05E9\u05DC\u05D5 \u05D1\u05E9\u05E0\u05D4 \u05E9\u05DC\u05E4\u05E0\u05D9 (\u05DE\u05D0\u05D6 \u05E9\u05D4\u05D2\u05D9\u05E2 \u05DC\u05DE\u05DC\u05D0\u05D9, \u05D1\u05DC\u05D9 \u05D9\u05DE\u05D9\u05DD \u05E9\u05D4\u05D9\u05D4 \u05D7\u05E1\u05E8)") + table(["\u05DE\u05D5\u05E6\u05E8", "30 \u05D9\u05D5\u05DD", "\u05DE\u05DE\u05D5\u05E6\u05E2 \u05E8\u05D2\u05D9\u05DC \u05DC\u05D7\u05D5\u05D3\u05E9", "\u05E9\u05D9\u05E0\u05D5\u05D9", "\u05DE\u05DC\u05D0\u05D9 \u05DE\u05E1\u05E4\u05D9\u05E7 \u05DC"], d.productsUp.map((x) => [`${prodLink(siteUrl, x.name, x.k || x.sku)}<br><span style="color:#94a3b8;font-size:11px">${esc(x.k)}${moveNote(x)}</span>`, x.q.toLocaleString("en-US"), x.isNew ? "\u05D7\u05D3\u05E9" : x.noPrev ? "\u05DC\u05D0 \u05E0\u05DE\u05DB\u05E8" : x.prevQ.toLocaleString("en-US"), x.pct != null ? `<b style="color:#2E8B57">${pctS(x.pct)}</b>` : "\u2014", x.coverWeeks == null ? "\u2014" : x.coverWeeks < 4 ? `<b style="color:#C8322B">${x.coverWeeks} \u05E9\u05D1\u05D5\u05E2\u05D5\u05EA</b>` : `${x.coverWeeks} \u05E9\u05D1\u05D5\u05E2\u05D5\u05EA`])) : "") + ((d.productsDown || []).length ? '<div style="height:10px"></div>' + p("<b>\u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05D1\u05D9\u05E8\u05D9\u05D3\u05D4</b> \u2014 \u05D0\u05D5\u05EA\u05D5 \u05D7\u05D9\u05E9\u05D5\u05D1; \u05DE\u05D5\u05E6\u05E8 \u05E9\u05D4\u05D9\u05D4 \u05D7\u05E1\u05E8 \u05D1\u05DE\u05DC\u05D0\u05D9 \u05DC\u05D0 \u05DE\u05D5\u05E4\u05D9\u05E2 \u05DB\u05D0\u05DF") + table(["\u05DE\u05D5\u05E6\u05E8", "30 \u05D9\u05D5\u05DD", "\u05DE\u05DE\u05D5\u05E6\u05E2 \u05E8\u05D2\u05D9\u05DC \u05DC\u05D7\u05D5\u05D3\u05E9", "\u05E9\u05D9\u05E0\u05D5\u05D9"], d.productsDown.map((x) => [`${prodLink(siteUrl, x.name, x.k || x.sku)}<br><span style="color:#94a3b8;font-size:11px">${esc(x.k)}${moveNote(x)}</span>`, x.q.toLocaleString("en-US"), x.prevQ.toLocaleString("en-US"), `<b style="color:#C8322B">${pctS(x.pct)}</b>`])) : "") + (d.returnSpikes.length ? '<div style="height:6px"></div>' + p("<b>\u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05E2\u05DD \u05D4\u05E8\u05D1\u05D4 \u05D4\u05D7\u05D6\u05E8\u05D5\u05EA \u05D1-30 \u05D4\u05D9\u05DE\u05D9\u05DD \u05D4\u05D0\u05D7\u05E8\u05D5\u05E0\u05D9\u05DD:</b>") + table(["\u05DE\u05D5\u05E6\u05E8", "\u05E0\u05DE\u05DB\u05E8\u05D5", "\u05D7\u05D6\u05E8\u05D5", "\u05D0\u05D7\u05D5\u05D6"], d.returnSpikes.map((x) => [esc(x.n), x.soldQ, x.retQ, `<b style="color:#C8322B">${x.rate.toFixed(0)}%</b>`])) : ""), proc)}

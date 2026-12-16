@@ -10,6 +10,8 @@
 //   • the website (signed-in, allowed user, the sync center): { action:'start', parts:{…}, label, force? } and { action:'tick' }
 //     parts = { stock, items, customers, newCustomers:days, poOpen, sales:days|'full', purch:days|'full', cancelled } (core SYNC_PARTS);
 //     { action:'rates' } — refresh the Bank of Israel exchange rates now (also done every night).
+//     { action:'bom' } — read kits' bill of materials + supplier terms / minimum quantities now (also every weekly sync).
+//     { action:'forecast-snapshot' } — save this month's forecast now (also done by the morning run, once a month).
 //     { action:'count-docs' } / { action:'count-doc', docno } — the year-end count reads Priority's count documents (read only).
 //     { action:'quota-clear' } — the person added quota in Priority: let the syncs run again this month.
 //   • pg_cron with the shared secret: { action:'tick' } every minute while a job is open,
@@ -438,7 +440,7 @@ const SITE_URL = 'https://orrg1.github.io/Doron-Gates-Sells/';
 async function digestData() {
   const app = await readState(['procurementStock', 'procurementSupplier', 'procurementCost', 'procurementCurrency', 'exchangeRates', 'openOrders', 'procShipSupplierMap',
     'procOutlierDecisions', 'procurementLeadTime', 'procLeadAddTransit', 'excludeCurrentMonth', 'procSkipStockoutMonths', 'procurementMinStock', 'procurementCostHistory',
-    'procurementMOQ', 'procurementNames', 'prioritySyncAt', 'procAvgWindow', 'procMonthsToStock', 'procDefaultLeadTime', 'procOrderBlock', 'procShipPoLinks', 'procShipReceived', 'procShipDelivery', 'procShipExtraSups', 'procAlertSnooze', 'procOwnMadeAlertDays', 'procPackSize', 'whGadish', 'whGadishDays', 'procShipManual']);
+    'procurementMOQ', 'procurementNames', 'prioritySyncAt', 'procAvgWindow', 'procMonthsToStock', 'procDefaultLeadTime', 'procOrderBlock', 'procShipPoLinks', 'procShipReceived', 'procShipDelivery', 'procShipExtraSups', 'procAlertSnooze', 'procOwnMadeAlertDays', 'procPackSize', 'whGadish', 'whGadishDays', 'procShipManual', 'procPoExclude', 'procBom', 'procSupInfo', 'procPayTerms']);
   const sets: Record<string, unknown> = {};
   for (const k of ['procSalesLines', 'procPurchaseLines', 'procShipments', 'stockHistory', 'procPoMeta', 'procItemsExtra', 'dashboardSalesData']) sets[k] = await readDataset(k);
   // The email looks back at most ~2 years (12-month averages, a year-ago week, the trend year) — older invoice
@@ -467,6 +469,54 @@ async function sendDigest(by: string) {
   await writeState({ digestSentAt: { at: new Date().toISOString(), by, id: m.id, to: m.to } });
   return { sent: true, id: m.id, to: m.to };
 }
+// ── kits and supplier terms (read only, weekly): Priority's bill of materials for kits (TYPE P items) and,
+// per supplier, the payment terms, the minimum quantity per item and the supplier's own part number ──
+async function pullBomAndSuppliers(source = 'weekly') {
+  const ctr = { rows: 0, calls: 0 };
+  try {
+    const kitsRaw = await query('LOGPART', { select: 'PARTNAME,PARTDES,STATDES', filter: "TYPE eq 'P'", expand: 'PARTARC_SUBFORM($select=SONNAME,SONDES,SONQUANT,COEF,SCRAP,INFOONLY)' }, ctr);
+    const kits: Record<string, unknown[]> = {};
+    for (const k of kitsRaw) {
+      const parts = (k.PARTARC_SUBFORM || []).filter((c: any) => c.SONNAME && c.INFOONLY !== 'Y')
+        .map((c: any) => ({ k: String(c.SONNAME).trim(), n: c.SONDES || '', q: Number(c.COEF) > 0 ? Number(c.COEF) : Number(c.SONQUANT) || 0, scrap: Number(c.SCRAP) || 0 }))
+        .filter((c: any) => c.q > 0);
+      if (parts.length) kits[String(k.PARTNAME).trim()] = parts;
+    }
+    const sups = await query('SUPPLIERS', { select: 'SUPNAME,SUPDES,PAYDES,MINPURQUANT', expand: 'SUPPART_SUBFORM($select=PARTNAME,SUPPARTNAME,MINQUANT,NOTVALID)' }, ctr);
+    const bySup: Record<string, unknown> = {}, moq: Record<string, number> = {}, supPart: Record<string, Record<string, string>> = {};
+    for (const x of sups) {
+      const name = String(x.SUPDES || x.SUPNAME || '').trim(); if (!name) continue;
+      if (x.PAYDES || x.MINPURQUANT) bySup[name] = { code: x.SUPNAME, pay: x.PAYDES || '', minPur: Number(x.MINPURQUANT) || 0 };
+      for (const l of (x.SUPPART_SUBFORM || [])) {
+        if (l.NOTVALID === 'Y' || !l.PARTNAME) continue;
+        const k = String(l.PARTNAME).trim();
+        if (Number(l.MINQUANT) > 0) moq[k] = Math.max(moq[k] || 0, Number(l.MINQUANT));
+        if (l.SUPPARTNAME && String(l.SUPPARTNAME).trim() !== k) (supPart[name] ||= {})[k] = String(l.SUPPARTNAME).trim();
+      }
+    }
+    const at = new Date().toISOString();
+    await writeState({ procBom: { at, kits }, procSupInfo: { at, bySup, moq, supPart } });
+    return { kits: Object.keys(kits).length, suppliers: Object.keys(bySup).length, moq: Object.keys(moq).length, supParts: Object.values(supPart).reduce((n, m) => n + Object.keys(m).length, 0), rows: ctr.rows };
+  } finally { await addUsage(source, 'bom', ctr.rows, ctr.calls).catch(() => {}); }
+}
+
+// ── forecast accuracy: once a month, what the plan expects each product to sell this month ──
+// Compared later with what was really sold (the procurement page shows the accuracy).
+async function snapshotForecast(d: any) {
+  const month = israelDay().slice(0, 7);
+  const st = await readState(['procForecastLog']);
+  const log = st.procForecastLog || {};
+  if (log[month]) return null;
+  const items: Record<string, number[]> = {};
+  for (const p of (d.forecastSource || [])) items[p.k] = [p.plan, p.fc];
+  if (!Object.keys(items).length) return null;
+  const keep = Object.keys(log).sort().slice(-14);
+  const next: Record<string, unknown> = {}; keep.forEach(k => { next[k] = log[k]; });
+  next[month] = { at: new Date().toISOString(), items };
+  await writeState({ procForecastLog: next });
+  return { month, items: Object.keys(items).length };
+}
+
 // ── the forwarder's daily file, sent by the mailbox script ──
 const SHIP_SENDER = /@united-il\.com\b/i;
 async function ingestShipments(body: any) {
@@ -533,6 +583,7 @@ async function sendMorning(by: string, force = false) {
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());
   if (!force && st.alertsMorning?.lastSent === today) return { skipped: 'already sent today' };
   const d: any = await digestData();
+  try { await snapshotForecast(d); } catch { /* best-effort */ }
   const snooze = ((await readState(['procAlertSnooze'])).procAlertSnooze) || {};
   const m = pickMorningAlerts(d, st.alertsMorning || {}, snooze, { ownMadeDays: Number(st.procOwnMadeAlertDays) || 14 });
   let sent: unknown = null;
@@ -648,11 +699,14 @@ Deno.serve(async (req) => {
       // the first weekly sync of the month also drops invoices cancelled after they were pulled
       const dom = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', day: 'numeric' }).format(new Date()));
       const monthly = weekly && dom <= 7;
+      if (weekly) { try { await pullBomAndSuppliers('weekly'); } catch { /* best-effort; the last copy stays */ } }
       const r = await createJob({ parts: monthly ? MONTHLY_PARTS : weekly ? WEEKLY_PARTS : NIGHTLY_PARTS, label: weekly ? WEEKLY_LABEL : 'סנכרון לילי', trigger: 'nightly', by: 'scheduler' });
       return json({ id: r.job.id, existing: r.existing, tick: await tick() });
     }
     if (action === 'tick') return json(await tick());
     if (action === 'rates') return json(await refreshRates());
+    if (action === 'bom') return json(await pullBomAndSuppliers(caller === 'scheduler' ? 'weekly' : 'manual'));
+    if (action === 'forecast-snapshot') { const d: any = await digestData(); return json((await snapshotForecast(d)) || { skipped: 'already saved this month' }); }
     // the year-end count: Priority's count documents (ספירות מלאי, DOCUMENTS_C) — read only
     if (action === 'count-docs' || action === 'count-doc') {
       if (caller === 'scheduler') return json({ error: 'not allowed' }, 403);

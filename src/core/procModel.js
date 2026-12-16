@@ -29,9 +29,11 @@ export const PROC_STATUS_LABEL = { now:'להזמין עכשיו', soon:'להזמ
 // The single note shown under a product name — the most important one wins.
 export const procChip = (p) => {
   if (p.inactive) return { t:'מוצר לא פעיל בפריוריטי', k:'muted' };
+  if (p.orderBlocked === 'kit') return { t:'ערכה — הביקוש עובר לרכיבים שלה (עץ מוצר בפריוריטי)', k:'muted' };
   if (p.orderBlocked === 'mto') return { t: p.mtoAuto === 'own' ? 'ייצור עצמי — המלאי לא מתעדכן בפריוריטי, בלי המלצת הזמנה' : p.mtoAuto === 'size' ? 'לפי מידה — לא מחזיקים במלאי' : 'לפי הזמנה — בלי מלאי ובלי התראות', k:'muted' };
   if (p.negativeStock != null) return { t:`מלאי שלילי בפריוריטי (${p.negativeStock}) — לבדוק; בחישוב נספר כ-0`, k:'watch' };
   if (p.overdue) return { t:`הזמנה באיחור ${p.overdue.maxDays} ימים`, k:'now' };
+  if (p.moqWarn) return { t:`העיגול ל${p.moqWarn.by === 'moq' ? 'כמות מינימום' : 'אריזות'} מוסיף ${p.moqWarn.extra} יח׳ — ${p.moqWarn.months != null ? `מלאי ל-${p.moqWarn.months} חודשים` : 'בלי מכירות'}`, k:'watch' };
   if (p.shortNowCoveredByPO) return { t:'חסר עכשיו · מכוסה בהזמנה', k:'watch' };
   if (p.priceChangePct!=null && Math.abs(p.priceChangePct) >= 3) return { t:`מחיר קניה ${p.priceChangePct>0?'עלה':'ירד'} ${Math.abs(p.priceChangePct).toFixed(0)}%`, k: p.priceChangePct>0 ? 'watch' : 'muted' };
   if (p.demandNote?.dir === 'usage') return { t:`נצרך גם לייצור — ~${Math.round(p.demandNote.perMonth)} בחודש (לפי המלאי)`, k:'watch' };
@@ -45,13 +47,35 @@ export const procChip = (p) => {
 
 // ─── The product plan (one row per product) — used by the procurement page AND the server (weekly email) ───
 // Pure: everything it needs comes in `ctx`; the same numbers wherever it runs.
+// Kits (Priority items with a bill of materials, TYPE P): a kit is sold, its parts are what is stocked and bought.
+// Each kit sale becomes demand for its parts (qty × quantity per kit × (1 + scrap%)), with the kit's revenue
+// split between the parts by quantity — so the parts get the right ABC class too.
+export const explodeKits = (salesData = [], bom = {}) => {
+  if (!bom || !Object.keys(bom).length) return salesData;
+  const out = salesData.slice();
+  salesData.forEach(row => {
+    const parts = row.sku ? bom[row.sku] : null;
+    if (!parts || !parts.length || !(row.quantity || row.total)) return;
+    const totQ = parts.reduce((a, c) => a + (c.q || 0), 0) || 1;
+    parts.forEach(c => {
+      if (!c.k || !(c.q > 0)) return;
+      out.push({ sku: c.k, description: c.n || c.k, date: row.date, quantity: (row.quantity || 0) * c.q * (1 + (c.scrap || 0) / 100), total: (row.total || 0) * c.q / totQ, viaKit: row.sku });
+    });
+  });
+  return out;
+};
 export const computeProducts = (ctx) => {
-  const { salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {} } = ctx;
+  const { bom = {}, moqPriority = {} } = ctx;
+  const salesData = explodeKits(ctx.salesData || [], bom);
+  const moqMap = { ...moqPriority, ...(ctx.moqMap || {}) };
+  const { excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {} } = ctx;
   if (!salesData.length) return [];
   const map = {};
   salesData.forEach(row => {
     const key = row.sku||row.description; if (!key) return;
-    if (!map[key]) map[key] = { sku:row.sku||'', name:row.description||key, monthlyData:{}, monthlyRev:{}, totalQty:0, totalRev:0 };
+    if (!map[key]) map[key] = { sku:row.sku||'', name:row.description||key, monthlyData:{}, monthlyRev:{}, totalQty:0, totalRev:0, kitQty:0 };
+    if (row.viaKit) map[key].kitQty += row.quantity||0;
+    else if (row.description && map[key].name === key) map[key].name = row.description;
     map[key].totalQty += row.quantity||0;
     map[key].totalRev += row.total||0;
     if (row.date) {
@@ -100,7 +124,9 @@ export const computeProducts = (ctx) => {
   const MONTH_ABBR = ['ינו','פבר','מרץ','אפר','מאי','יונ','יול','אוג','ספט','אוק','נוב','דצמ'];
   const lastMonthStr = allMonths[allMonths.length-1] || '';
   const lastMonIdx = MONTH_ABBR.indexOf(lastMonthStr.split('-')[0]);
-  const nextMonIdx = lastMonIdx !== -1 ? (lastMonIdx+1)%12 : -1;
+  // the first month the plan covers: the running month when the window ends before it, else the one after
+  const nowD = new Date(), runKey = `${MONTH_ABBR[nowD.getMonth()]}-${String(nowD.getFullYear()).slice(2)}`;
+  const nextMonIdx = lastMonIdx === -1 ? -1 : lastMonthStr === runKey ? lastMonIdx : (lastMonIdx+1)%12;
   return sorted.map(p => {
     const key = p.sku||p.name;
     // ── Average monthly demand — calendar-based, zero-filled ──
@@ -289,9 +315,19 @@ export const computeProducts = (ctx) => {
     const customSize = /במידות|באורך\s*0{3,}|\b0{4}\s*מ"?מ/.test(String(p.name || ''));
     const mtoAuto = !orderBlocked && mark !== 'keep' && (currentStock == null || currentStock <= 0) && (ownMade || customSize) ? (ownMade ? 'own' : 'size') : null;
     if (mtoAuto) orderBlocked = 'mto';
+    const isKit = !!(bom[p.sku] && bom[p.sku].length);
+    if (isKit && !orderBlocked) orderBlocked = 'kit'; // assembled from its parts — the parts get the demand
     const plan = calcOrderPlan({ avgMonthly: demandMonthly, stdDev, abc:p.abc, leadTime:effectiveLeadTime, leadTimeStd: lf.std, monthsToStock, seasonalityIdx, seasonalityReliable, nextMonIdx, effectiveStock, minStock, moq, pack: packSize || 1 });
     const { suggestedOrderRaw, suggestedOrderFlat, safetyStock, projectedDemand, serviceLevel, seasonalApplied } = plan;
     const suggestedOrder = orderBlocked ? 0 : plan.suggestedOrder; // not ordered any more → no recommendation
+    // rounding up to the MOQ / whole packs buys more than a year of demand → warn before ordering
+    const roundUp = suggestedOrder > 0 ? suggestedOrder - (plan.suggestedOrderRaw || 0) : 0;
+    const moqExcessMonths = roundUp > 0 ? (demandMonthly > 0 ? roundUp / demandMonthly : Infinity) : 0;
+    const moqWarn = moqExcessMonths > 12 ? { extra: roundUp, months: Number.isFinite(moqExcessMonths) ? Math.round(moqExcessMonths) : null, by: moq && moq > 0 ? 'moq' : 'pack' } : null;
+    // already more than the plan needs (lead time + months of stock + buffer) with orders still open → part of them can wait
+    const target = projectedDemand + plan.buffer;
+    const overTarget = currentStock != null ? Math.floor(effectiveStock - target) : 0;
+    const postponeQty = incomingQty > 0 && overTarget > 0 ? Math.min(incomingQty, overTarget) : 0;
     const orderCost = (suggestedOrder>0&&unitCost)?suggestedOrder*unitCost:null;
     const orderCostOriginal = (suggestedOrder>0&&unitCostOriginal)?suggestedOrder*unitCostOriginal:null;
 
@@ -323,6 +359,7 @@ export const computeProducts = (ctx) => {
 
     const out = { ...p, key, avgMonthly, avgDataMonths, isLimitedData, windowMonths: allMonths.length, avgDaily, sparkline, trendSeries, trend, forecastNext, seasonalFactor, seasonalityReliable, seasonalityIdx, monthlyAvgs, cv, stdDev, xyz, abcXyz, safetyStock, serviceLevel, projectedDemand, seasonalApplied, suggestedOrderFlat, lifecycle, currentStock, unitCost, unitCostOriginal, costConverted, costCurrencyBlocked, priceChangePct, prevPrice, priceChangedAt, minStock, supplier, currency, moq, effectiveLeadTime, leadTimeOverridden, leadTimeSource, leadTimeStd: lf.std, nextMonIdx, coverageMonths, coverageDays, incomingQty, overdue, effectiveStock, effectiveCoverDays, effectiveCoverMonths, suggestedOrder, suggestedOrderRaw, orderCost, orderCostOriginal, packSize, packSource, packUnit, risk, physicalRisk, shortNowCoveredByPO, riskScore };
     out.orderBlocked = orderBlocked; out.orderMark = mark; out.mtoAuto = mtoAuto;
+    out.moqWarn = orderBlocked ? null : moqWarn; out.isKit = isKit; out.kitQty = p.kitQty || 0; out.moqFromPriority = moqPriority[p.sku] != null && (ctx.moqMap || {})[p.sku] == null; out.planTarget = target; out.postponeQty = postponeQty;
     out.demandMonthly = demandMonthly; out.demandNote = demandNote; out.last3Avg = last3Avg; out.usage = usage; out.usageApplied = usageApplied; out.negativeStock = negativeStock;
     if (p.inactive) { out.suggestedOrder = 0; out.orderCost = 0; out.orderBlocked = out.orderBlocked || 'inactive'; }
     out.status = procStatus(out);
@@ -345,7 +382,12 @@ export const computeProducts = (ctx) => {
 // Open purchase orders with ₪ value, PO-vs-catalog price and lateness.
 // leadFor (optional): an order without a delivery date in Priority gets an estimate — the day it was sent
 // (else ordered) + the supplier's lead time — marked as estimated; it counts as late 30 days after that.
-export const enrichOrders = ({ openOrders = [], currencyMap = {}, exchangeRates = {}, costMap = {}, leadFor = null }) => openOrders.map(o => {
+// shipByPo (optional, from linkShipmentsToPOs): a PO tied to a forwarder / hand-entered shipment takes that
+// shipment's arrival date — a container at sea with a date is not "late" by the lead-time guess.
+// exclude: { lineKey: true } — open lines the person said are not really coming (not counted as "on the way").
+export const STALE_PO_DAYS = 180;
+export const poLineKey = (o) => `${o.poNumber || ''}|${o.productKey || o.productName || ''}`;
+export const enrichOrders = ({ openOrders = [], currencyMap = {}, exchangeRates = {}, costMap = {}, leadFor = null, shipByPo = {}, exclude = {}, inactiveSkus = null }) => openOrders.map(o => {
   const currency = currencyMap[o.productKey]??currencyMap[o.productName]??null;
   const isForeign = currency && currency!=='ILS';
   const rate = !isForeign ? 1 : (exchangeRates?.[currency]>0 ? exchangeRates[currency] : null);
@@ -366,18 +408,38 @@ export const enrichOrders = ({ openOrders = [], currencyMap = {}, exchangeRates 
       grace = 30;
     }
   }
-  const isOverdue = !!expectedDt && (today - expectedDt) / DAY_MS > grace && o.status !== 'received';
+  let expectedSrc = parseFlexDate(o.expectedDate) ? 'priority' : expectedEst ? 'lead' : '';
+  // a shipment carries this PO: its arrival date replaces the lead-time guess; once it arrived, the PO is not late
+  const ship = o.poNumber ? shipByPo[o.poNumber] : null;
+  const shipArrived = !!(ship && (ship.received || ship.stage?.idx === 3));
+  let shipRef = null;
+  if (ship && !parseFlexDate(o.expectedDate)) {
+    shipRef = { id: ship.id, cont: ship.cont || ship.track || '', arr: ship.arr || '', dep: ship.dep || '', arrived: shipArrived, manual: ship.src === 'manual' };
+    if (!shipArrived && ship.arr) {
+      expectedDt = parseFlexDate(ship.arr); grace = 7; expectedSrc = 'ship';
+      expectedEst = `${String(expectedDt.getDate()).padStart(2,'0')}/${String(expectedDt.getMonth()+1).padStart(2,'0')}/${expectedDt.getFullYear()}`;
+    }
+  }
+  const isOverdue = !shipArrived && !!expectedDt && (today - expectedDt) / DAY_MS > grace && o.status !== 'received';
   const daysLate = isOverdue ? Math.round((today - expectedDt)/DAY_MS) : 0;
-  return { ...o, currency, valueILS, costCurrencyBlocked, costConverted: costUsable && isForeign ? currency : null, unitPriceOriginal, catalogCost, poPriceDiffPct, isOverdue, daysLate, expectedEst, overdueEstimated: isOverdue && !!expectedEst };
+  // open for half a year with no shipment on the way: maybe never coming (the person decides whether it still counts)
+  const started = parseFlexDate(o.sentDate) || parseFlexDate(o.orderDate);
+  const ageDays = started ? Math.round((today - started) / DAY_MS) : null;
+  const lineKey = poLineKey(o);
+  const stale = o.status !== 'received' && ageDays != null && ageDays > STALE_PO_DAYS && !(ship && !shipArrived);
+  const excluded = !!exclude[lineKey];
+  const inactiveItem = !!(inactiveSkus && inactiveSkus.has(o.productKey));
+  return { ...o, currency, valueILS, costCurrencyBlocked, costConverted: costUsable && isForeign ? currency : null, unitPriceOriginal, catalogCost, poPriceDiffPct, isOverdue, daysLate, expectedEst, expectedSrc, shipRef,
+    overdueEstimated: isOverdue && expectedSrc === 'lead', ageDays, stale, excluded, lineKey, inactiveItem };
 });
 export const overdueByProductOf = (ordersEnriched) => {
   const m = {};
   ordersEnriched.filter(o => o.isOverdue).forEach(o => { const k=o.productKey||o.productName; if(!m[k]) m[k]={qty:0,maxDays:0}; m[k].qty+=o.orderedQty||0; m[k].maxDays=Math.max(m[k].maxDays,o.daysLate); });
   return m;
 };
-export const incomingMapOf = (openOrders) => {
+export const incomingMapOf = (openOrders, exclude = {}) => {
   const map = {};
-  openOrders.filter(o=>o.status!=='received').forEach(o => { const k = o.productKey||o.productName; map[k] = (map[k]||0) + (o.orderedQty||0); });
+  openOrders.filter(o=>o.status!=='received' && !exclude[poLineKey(o)]).forEach(o => { const k = o.productKey||o.productName; map[k] = (map[k]||0) + (o.orderedQty||0); });
   return map;
 };
 export const supplierConcentrationOf = (supplierMap) => {
@@ -429,4 +491,108 @@ export const usageFromSnapshots = ({ stockHistory, purchaseLines = [], salesLine
       perMonth: Math.round(outflow / span * 30 * 10) / 10 };
   });
   return out;
+};
+
+// ─── Payment terms → cash flow by the day money leaves ───
+// Priority's supplier card has terms like "ש60" / "ש120" (שוטף + N: end of the month + N days). The person can
+// override per supplier: a deposit % paid when the order is sent, and the balance N days after arrival
+// (end-of-month or not) or before the goods leave (departure).
+export const parsePayTerms = (txt) => {
+  const t = String(txt || '').replace(/\s+/g, '');
+  const m = t.match(/^(?:ש|שוטף)\+?(\d{1,3})$/) || t.match(/שוטף\+?(\d{1,3})/);
+  if (m) return { eom: true, days: Number(m[1]) };
+  const n = t.match(/^(?:נטו|net)?\+?(\d{1,3})$/i);
+  if (n) return { eom: false, days: Number(n[1]) };
+  if (/מזומן|מראש|cash/i.test(t)) return { eom: false, days: 0 };
+  return null;
+};
+export const termsFor = (sup, { manual = {}, supInfo = {} } = {}) => {
+  const m = manual[sup];
+  if (m) return { dep: Number(m.dep) || 0, base: m.base || 'arrival', eom: !!m.eom, days: Number(m.days) || 0, source: 'manual' };
+  const p = parsePayTerms(supInfo.bySup?.[sup]?.pay);
+  if (p) return { dep: 0, base: 'arrival', eom: p.eom, days: p.days, source: 'priority', text: supInfo.bySup[sup].pay };
+  return { dep: 0, base: 'arrival', eom: false, days: 0, source: 'none' };
+};
+const addDays = (d, n) => new Date(d.getTime() + n * DAY_MS);
+const endOfMonth = (d) => new Date(d.getFullYear(), d.getMonth() + 1, 0);
+export const payDateOf = (baseDate, t) => !baseDate ? null : addDays(t.eom ? endOfMonth(baseDate) : baseDate, t.days || 0);
+// orders: enrichOrders output. Returns the open orders split into payments { date, value, kind:'deposit'|'balance', estimated }.
+export const orderPayments = (orders = [], { manual = {}, supInfo = {}, today = startOfToday() } = {}) => {
+  const out = [];
+  orders.filter(o => o.status !== 'received' && !o.excluded).forEach(o => {
+    const v = o.valueILS || 0; if (!(v > 0)) return;
+    const t = termsFor(o.supplier, { manual, supInfo });
+    const arrival = parseFlexDate(o.expectedDate) || (o.expectedEst ? parseFlexDate(o.expectedEst) : null);
+    const estimated = !parseFlexDate(o.expectedDate) && o.expectedSrc !== 'ship';
+    const sent = parseFlexDate(o.sentDate) || parseFlexDate(o.orderDate);
+    const dep = t.dep > 0 ? Math.min(100, t.dep) / 100 : 0;
+    if (dep > 0) {
+      // a deposit for an order already sent was (most likely) paid — it is not ahead any more
+      if (!sent || sent >= today) out.push({ o, date: sent || today, value: v * dep, kind: 'deposit', estimated: !sent, terms: t });
+    }
+    let base = arrival;
+    if (t.base === 'departure') base = o.shipRef?.dep ? parseFlexDate(o.shipRef.dep) : (arrival ? addDays(arrival, -30) : null);
+    const date = payDateOf(base, t);
+    out.push({ o, date, value: v * (1 - dep), kind: 'balance', estimated, terms: t });
+  });
+  return out;
+};
+
+// ─── Supplier reliability from the shipments and measured lead times ───
+// shipments: enriched rows with .sups (the Priority supplier names) and .change (arrival date moved).
+export const supplierReliabilityOf = ({ shipments = [], leadStats = {}, sinceIso = null } = {}) => {
+  const out = {};
+  shipments.forEach(s => {
+    if (s.src === 'manual' || (sinceIso && (s.firstSeen || s.dep || '') < sinceIso)) return;
+    (s.sups || []).forEach(sup => {
+      const r = (out[sup] ||= { ships: 0, delayed: 0, delayDays: 0, transit: [] });
+      r.ships++;
+      const d = s.change ? Math.round((Date.parse(s.change.to) - Date.parse(s.change.from)) / DAY_MS) : 0;
+      if (d > 2) { r.delayed++; r.delayDays += d; }
+      if (s.dep && s.arr) { const t = (Date.parse(s.arr) - Date.parse(s.dep)) / DAY_MS; if (t > 0 && t < 120) r.transit.push(t); }
+    });
+  });
+  const sups = new Set([...Object.keys(out), ...Object.keys(leadStats)]);
+  const res = {};
+  sups.forEach(sup => {
+    const r = out[sup] || { ships: 0, delayed: 0, delayDays: 0, transit: [] };
+    const st = leadStats[sup] || null;
+    const delayedPct = r.ships ? Math.round(r.delayed / r.ships * 100) : null;
+    const avgDelay = r.delayed ? Math.round(r.delayDays / r.delayed) : 0;
+    const tr = r.transit.slice().sort((a, b) => a - b);
+    // 0–100: starts at 100; delayed shipments, long delays and a lead time that jumps around take points off
+    let score = null;
+    if (r.ships >= 2 || (st && st.n >= 3)) {
+      score = 100;
+      if (delayedPct != null) score -= delayedPct * 0.5;
+      score -= Math.min(20, avgDelay);
+      if (st && st.n >= 3 && st.median > 0) score -= Math.min(25, (st.std / st.median) * 50);
+      score = Math.max(0, Math.round(score));
+    }
+    res[sup] = { ships: r.ships, delayed: r.delayed, delayedPct, avgDelay, transit: tr.length ? Math.round(tr[Math.floor(tr.length / 2)]) : null,
+      leadMedian: st?.median ?? null, leadStd: st?.std ?? null, leadN: st?.n || 0, score };
+  });
+  return res;
+};
+
+// ─── Forecast accuracy ───
+// log: { 'YYYY-MM': { items: { sku: [plan, fc] } } } (saved once a month by the server)
+// actual: (sku, 'YYYY-MM') → quantity sold that month. Only finished months are judged.
+export const forecastAccuracy = (log = {}, actualOf, { currentMonth = new Date().toISOString().slice(0, 7), names = {} } = {}) => {
+  const months = Object.keys(log).filter(m => m < currentMonth).sort();
+  const per = {}; const byMonth = [];
+  months.forEach(m => {
+    let absErr = 0, act = 0, bias = 0, n = 0;
+    Object.entries(log[m]?.items || {}).forEach(([k, v]) => {
+      const plan = Array.isArray(v) ? v[0] : v; if (!(plan >= 0)) return;
+      const a = actualOf(k, m) || 0;
+      absErr += Math.abs(plan - a); act += a; bias += plan - a; n++;
+      const p = (per[k] ||= { k, name: names[k] || k, months: 0, plan: 0, act: 0, absErr: 0 });
+      p.months++; p.plan += plan; p.act += a; p.absErr += Math.abs(plan - a);
+    });
+    if (n) byMonth.push({ m, n, wape: act > 0 ? Math.round(absErr / act * 100) : null, biasPct: act > 0 ? Math.round(bias / act * 100) : null, plan: Math.round(act + bias), act: Math.round(act) });
+  });
+  const items = Object.values(per).map(p => ({ ...p, plan: Math.round(p.plan * 10) / 10, biasPct: p.act > 0 ? Math.round((p.plan - p.act) / p.act * 100) : null, wape: p.act > 0 ? Math.round(p.absErr / p.act * 100) : null }));
+  const tot = items.reduce((a, p) => ({ abs: a.abs + p.absErr, act: a.act + p.act, plan: a.plan + p.plan }), { abs: 0, act: 0, plan: 0 });
+  return { months: byMonth, items, wape: tot.act > 0 ? Math.round(tot.abs / tot.act * 100) : null, biasPct: tot.act > 0 ? Math.round((tot.plan - tot.act) / tot.act * 100) : null, pending: Object.keys(log).filter(m => m >= currentMonth) };
 };

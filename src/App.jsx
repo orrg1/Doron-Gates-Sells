@@ -13,7 +13,7 @@ import * as XLSXLib from 'xlsx';
 import { supabase, flushAll, queueDataset, subscribeStatus } from './cloud.js';
 import YearCountPage from './YearCountPage.jsx';
 import { fetchItemPrices, fetchCustomersByPriceList } from './itemPrices.js';
-import { OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
+import { orderPayments, termsFor, parsePayTerms, supplierReliabilityOf, forecastAccuracy, OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
 import { applyCardNames, applyCustomerNames, WALKIN_NAME, activeWatchOff, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups, MANUAL_SHIP_STEPS, SHIP_CARRIERS_MANUAL, guessCarrier, manualTrackUrl, manualToShipments, manualLate } from './core/data.js';
 
 // Excel parsing ships with the site; the CDN copy (loaded later) is only a fallback.
@@ -131,7 +131,9 @@ const procChipCls = (k, dark) => ({
   now:   dark ? 'bg-red-500/15 text-red-300'       : 'bg-red-50 text-red-700',
   watch: dark ? 'bg-orange-500/15 text-orange-300' : 'bg-orange-50 text-orange-800',
   muted: dark ? 'bg-slate-700 text-slate-300'      : 'bg-slate-100 text-slate-600',
-}[k]);
+  soon:  dark ? 'bg-orange-500/15 text-orange-300' : 'bg-orange-50 text-orange-800',
+  ok:    dark ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-50 text-emerald-800',
+}[k] || (dark ? 'bg-slate-700 text-slate-300' : 'bg-slate-100 text-slate-600'));
 
 // Pulls the actual displayed value for a column, per product — used to
 // auto-fit a column to its longest real value (not a guess).
@@ -1469,7 +1471,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
 // Same numbers as the weekly email and the procurement page (buildDigest on the stored data).
 const OVERVIEW_APP_KEYS = ['procurementStock','procurementSupplier','procurementCost','procurementCurrency','exchangeRates','openOrders','procShipSupplierMap',
   'procOutlierDecisions','procurementLeadTime','procLeadAddTransit','excludeCurrentMonth','procSkipStockoutMonths','procurementMinStock','procurementCostHistory',
-  'procurementMOQ','procurementNames','prioritySyncAt','procAvgWindow','procMonthsToStock','procDefaultLeadTime','procOrderBlock','procShipPoLinks','procShipReceived','procShipDelivery','procShipExtraSups','procAlertSnooze','procOwnMadeAlertDays','procPackSize','procShipManual'];
+  'procurementMOQ','procurementNames','prioritySyncAt','procAvgWindow','procMonthsToStock','procDefaultLeadTime','procOrderBlock','procShipPoLinks','procShipReceived','procShipDelivery','procShipExtraSups','procAlertSnooze','procOwnMadeAlertDays','procPackSize','procShipManual','procPoExclude','procPayTerms','procForecastLog','procBom','procSupInfo'];
 const readAppState = (keys) => { const o = {}; keys.forEach(k => { let v = null; try { v = localStorage.getItem(k); } catch { /* none */ } if (v == null) return; try { o[k] = JSON.parse(v); } catch { o[k] = v; } }); return o; };
 const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpenProc, salesLines = [], stoppedCount = 0, dueCount = 0 }) => {
   const [sets, setSets] = useState(null);
@@ -2053,6 +2055,52 @@ const SupNames = ({ names }) => names.map((n, i) => <React.Fragment key={n}>{i >
 const Missing = () => <span className="text-orange-600 font-semibold">חסר</span>;
 // After the port: the person marks that the container is available for pickup, then that trucking is booked
 // (type: מכולנוע / רגילה, pickup date, free note). Saved per shipment (procShipDelivery).
+// Payment terms per supplier, for the cash-flow forecast (saved on the server). Priority's terms are the default.
+const PayTermsEditor = ({ open, onToggle, suppliers = [], payTerms = {}, supInfo = {}, onChange, isDarkMode }) => {
+  const muted = isDarkMode ? 'text-slate-400' : 'text-slate-500';
+  const inp = `px-2 py-1 rounded-lg border text-xs w-16 ${isDarkMode ? 'bg-slate-900 border-slate-600 text-white' : 'bg-white border-slate-300'}`;
+  const sel = isDarkMode ? { background: '#0f172a', color: '#f1f5f9' } : {};
+  return (
+    <div className="mt-2">
+      <button type="button" onClick={onToggle} aria-expanded={open} className={`text-xs font-semibold underline ${isDarkMode ? 'text-blue-300' : 'text-blue-700'}`}>
+        {open ? 'סגור' : 'תנאי תשלום לפי ספק'} ({suppliers.length} ספקים עם הזמנות פתוחות)
+      </button>
+      {open && (
+        <div className={`mt-2 overflow-x-auto rounded-xl border ${isDarkMode ? 'border-slate-700' : 'border-slate-200'}`}>
+          <table className={`w-full text-xs text-right min-w-[640px] ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
+            <thead className={isDarkMode ? 'bg-slate-900 text-slate-400' : 'bg-slate-50 text-slate-500'}>
+              <tr><th className="px-3 py-2">ספק</th><th className="px-3 py-2">בפריוריטי</th><th className="px-3 py-2">מקדמה %</th><th className="px-3 py-2">יתרה — מתי</th><th className="px-3 py-2">ימים</th><th className="px-3 py-2">סוף חודש (שוטף)</th><th className="px-3 py-2"></th></tr>
+            </thead>
+            <tbody className={`divide-y ${isDarkMode ? 'divide-slate-700/60' : 'divide-slate-100'}`}>
+              {suppliers.sort().map(sup => {
+                const t = termsFor(sup, { manual: payTerms, supInfo });
+                const cur = payTerms[sup] || { dep: 0, base: 'arrival', eom: t.eom, days: t.days };
+                const set = (patch) => onChange(sup, { ...cur, ...patch });
+                const pri = supInfo.bySup?.[sup]?.pay || '';
+                return (
+                  <tr key={sup}>
+                    <td className="px-3 py-1.5 font-semibold">{sup}</td>
+                    <td className={`px-3 py-1.5 ${muted}`}>{pri || '—'}{pri && !parsePayTerms(pri) ? ' (לא זוהה)' : ''}</td>
+                    <td className="px-3 py-1.5"><input type="number" min="0" max="100" aria-label={`מקדמה ${sup}`} value={cur.dep ?? 0} onChange={e => set({ dep: Number(e.target.value) || 0 })} className={inp} /></td>
+                    <td className="px-3 py-1.5">
+                      <select value={cur.base || 'arrival'} aria-label={`בסיס תשלום ${sup}`} onChange={e => set({ base: e.target.value })} style={sel} className={`px-2 py-1 rounded-lg border text-xs ${isDarkMode ? 'border-slate-600' : 'border-slate-300 bg-white'}`}>
+                        <option value="arrival">אחרי הגעה</option><option value="departure">ביציאת המשלוח</option>
+                      </select>
+                    </td>
+                    <td className="px-3 py-1.5"><input type="number" min="0" aria-label={`ימים ${sup}`} value={cur.days ?? 0} onChange={e => set({ days: Number(e.target.value) || 0 })} className={inp} /></td>
+                    <td className="px-3 py-1.5"><input type="checkbox" aria-label={`שוטף ${sup}`} checked={!!cur.eom} onChange={e => set({ eom: e.target.checked })} /></td>
+                    <td className="px-3 py-1.5">{payTerms[sup] ? <button type="button" onClick={() => onChange(sup, null)} className={`underline ${muted}`}>חזרה לפריוריטי</button> : <span className={muted}>{t.source === 'priority' ? 'מפריוריטי' : 'לא הוגדר — ביום ההגעה'}</span>}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+};
+
 // A shipment entered by hand (air freight, UPS / FedEx / DHL) — new or edit.
 const ManualShipmentForm = ({ initial = null, suppliers = [], isDarkMode, onSave, onCancel }) => {
   const [f, setF] = useState(() => initial ? { ...initial } : { kind: 'air', carrier: '', track: '', sup: '', from: '', dep: new Date().toISOString().slice(0, 10), arr: '', pcs: '', kg: '', note: '', status: 'waiting' });
@@ -2775,7 +2823,16 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
   const importSuppliers = useMemo(() => importSuppliersOf(purchaseLines), [purchaseLines]);
   const leadFor = useMemo(() => makeLeadFor({ leadStats, leadTimeMap, leadAddTransit, leadTime, importSuppliers }), [leadStats, leadTimeMap, leadAddTransit, leadTime, importSuppliers]);
   // open POs; one without a delivery date in Priority gets an estimate (sent + the supplier's lead time)
-  const ordersEnriched = useMemo(() => enrichOrders({ openOrders, currencyMap, exchangeRates, costMap, leadFor }), [openOrders, currencyMap, exchangeRates, costMap, leadFor]);
+  // shipments ↔ POs (from the raw open orders): a PO on a shipment takes the shipment's arrival date
+  const shipLinks = useMemo(() => linkShipmentsToPOs({ shipments: shipmentsEnriched, orders: openOrders, manual: shipPoManual }), [shipmentsEnriched, openOrders, shipPoManual]);
+  // read from Priority by the weekly sync (read only): kits' bill of materials, and per supplier: payment terms,
+  // minimum quantities and the supplier's own part numbers
+  const procBom = useMemo(() => { try { return JSON.parse(localStorage.getItem('procBom')||'null')?.kits || {}; } catch { return {}; } }, []);
+  const supInfo = useMemo(() => { try { return JSON.parse(localStorage.getItem('procSupInfo')||'null') || {}; } catch { return {}; } }, []);
+  // open PO lines the person said are not really coming ({ lineKey: date }) — not counted as "on the way"
+  const [poExclude, setPoExcludeState] = useState(() => { try { return JSON.parse(localStorage.getItem('procPoExclude')||'{}') || {}; } catch { return {}; } });
+  const togglePoExclude = (key, on) => setPoExcludeState(prev => { const next = { ...prev }; if (on) next[key] = new Date().toISOString().slice(0,10); else delete next[key]; try { localStorage.setItem('procPoExclude', JSON.stringify(next)); } catch { /* best-effort */ } return next; });
+  const ordersEnriched = useMemo(() => enrichOrders({ openOrders, currencyMap, exchangeRates, costMap, leadFor, shipByPo: shipLinks.shipByPo, exclude: poExclude, inactiveSkus: inactiveSet }), [openOrders, currencyMap, exchangeRates, costMap, leadFor, shipLinks, poExclude, inactiveSet]);
   const overdueOrders = useMemo(() => ordersEnriched.filter(o=>o.isOverdue), [ordersEnriched]);
   const [showOverdueOnly, setShowOverdueOnly] = useState(false);
   // Per product: how much of what's "on the way" is actually late.
@@ -2786,8 +2843,34 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
   // Uses valueILS (above) so mixed-currency open orders don't get summed as
   // if they were all ₪.
   const parseOrderDate = parseFlexDate;
+  // Payment terms per supplier (the person's setting; else Priority's supplier card, e.g. "ש120")
+  const [payTerms, setPayTermsState] = useState(() => { try { return JSON.parse(localStorage.getItem('procPayTerms')||'{}') || {}; } catch { return {}; } });
+  const setPayTerm = (sup, t) => setPayTermsState(prev => { const next = { ...prev }; if (t) next[sup] = t; else delete next[sup]; try { localStorage.setItem('procPayTerms', JSON.stringify(next)); } catch { /* best-effort */ } return next; });
+  const [cfMode, setCfMode] = useState(() => { try { return localStorage.getItem('procCfMode') || 'payment'; } catch { return 'payment'; } });
+  const [termsOpen, setTermsOpen] = useState(false);
   const cashFlowForecast = useMemo(() => {
-    const active = ordersEnriched.filter(o => o.status !== 'received');
+    if (cfMode === 'payment') {
+      // by the day the money leaves: deposit when the order is sent, balance by the supplier's terms after arrival
+      const pays = orderPayments(ordersEnriched, { manual: payTerms, supInfo });
+      const buckets = {}; let noDateValue = 0, noDateCount = 0, lateValue = 0, lateCount = 0;
+      const now = new Date(), curKey = `${now.getFullYear()}-${String(now.getMonth()).padStart(2,'0')}`;
+      pays.forEach(pm => {
+        const dt = pm.date;
+        if (!dt) { noDateValue += pm.value; noDateCount++; return; }
+        let key = `${dt.getFullYear()}-${String(dt.getMonth()).padStart(2,'0')}`, year = dt.getFullYear(), monthIdx = dt.getMonth();
+        if (key < curKey) { key = curKey; year = now.getFullYear(); monthIdx = now.getMonth(); lateValue += pm.value; lateCount++; }
+        const b = (buckets[key] ||= { key, year, monthIdx, actualValue:0, estimatedValue:0, actualCount:0, estimatedCount:0, depositValue:0 });
+        if (pm.kind === 'deposit') b.depositValue += pm.value;
+        if (pm.estimated) { b.estimatedValue += pm.value; b.estimatedCount++; } else { b.actualValue += pm.value; b.actualCount++; }
+      });
+      const sorted = Object.values(buckets).sort((a,b)=>a.key.localeCompare(b.key));
+      let cumulative = 0;
+      const data = sorted.map(b => { const v = b.actualValue + b.estimatedValue; cumulative += v;
+        return { month: `${MONTH_ABBR_LABELS_SHORT[b.monthIdx]}-${String(b.year).slice(2)}`, actual: Math.round(b.actualValue), estimated: Math.round(b.estimatedValue), value: Math.round(v), cumulative: Math.round(cumulative), count: b.actualCount + b.estimatedCount, deposit: Math.round(b.depositValue) }; });
+      const total = pays.reduce((a, pm) => a + pm.value, 0);
+      return { data, anyEstimated: sorted.some(b => b.estimatedValue > 0), noDateValue: Math.round(noDateValue), noDateCount, lateValue: Math.round(lateValue), lateCount, totalValue: Math.round(total), mode: 'payment' };
+    }
+    const active = ordersEnriched.filter(o => o.status !== 'received' && !o.excluded);
     const buckets = {};
     let noDateValue = 0, noDateCount = 0, lateValue = 0, lateCount = 0;
     const now = new Date(), curKey = `${now.getFullYear()}-${String(now.getMonth()).padStart(2,'0')}`;
@@ -2796,7 +2879,7 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
       // measured lead time — the same date the order tables show)
       let dt = parseOrderDate(o.expectedDate);
       let estimated = false;
-      if (!dt && o.expectedEst) { dt = parseOrderDate(o.expectedEst); estimated = !!dt; }
+      if (!dt && o.expectedEst) { dt = parseOrderDate(o.expectedEst); estimated = !!dt && o.expectedSrc !== 'ship'; }
       if (!dt) { noDateValue += o.valueILS||0; noDateCount++; return; } // no date to work with at all
       let key = `${dt.getFullYear()}-${String(dt.getMonth()).padStart(2,'0')}`;
       let year = dt.getFullYear(), monthIdx = dt.getMonth();
@@ -2819,8 +2902,8 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
       };
     });
     const anyEstimated = sorted.some(b => b.estimatedValue > 0);
-    return { data, anyEstimated, noDateValue: Math.round(noDateValue), noDateCount, lateValue: Math.round(lateValue), lateCount, totalValue: Math.round(active.reduce((s,o)=>s+(o.valueILS||0),0)) };
-  }, [ordersEnriched]);
+    return { data, anyEstimated, noDateValue: Math.round(noDateValue), noDateCount, lateValue: Math.round(lateValue), lateCount, totalValue: Math.round(active.reduce((s,o)=>s+(o.valueILS||0),0)), mode: 'arrival' };
+  }, [ordersEnriched, cfMode, payTerms, supInfo]);
   const [aiInsightOpen, setAiInsightOpen] = useState(false);
   const [aiInsightLoading, setAiInsightLoading] = useState(false);
   const [aiInsightText, setAiInsightText] = useState('');
@@ -3024,7 +3107,7 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
   }, [receiptLog, ordersEnriched, onTimeStats]);
 
   // Map incoming quantities by product key for use in calculations
-  const incomingMap = useMemo(() => incomingMapOf(openOrders), [openOrders]);
+  const incomingMap = useMemo(() => incomingMapOf(openOrders, poExclude), [openOrders, poExclude]);
 
   // opts.replaceStock: the file is the COMPLETE item list (Priority sync) — stock
   // balances are replaced, not merged, so items from older files don't linger.
@@ -3129,8 +3212,9 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
 
   // what really left the stock (incl. production use) from the nightly snapshots
   const usageBySku = useMemo(() => usageFromSnapshots({ stockHistory, purchaseLines, salesLines }), [stockHistory, purchaseLines, salesLines]);
-  const productsAll = useMemo(() => computeProducts({ usageBySku, salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride }),
-    [usageBySku, leadFor, stockouts, skipStockoutMonths, outliers, outlierDecisions, salesData, stockMap, costMap, costHistory, minStockMap, supplierMap, moqMap, currencyMap, leadTimeMap, leadStats, leadAddTransit, monthsToStock, leadTime, incomingMap, overdueByProduct, avgWindowMonths, excludeCurrentMonth, supplierConcentration, exchangeRates, lastSupBySku, purchBySku, itemsExtra, orderBlock, packOverride]);
+  const moqPriority = useMemo(() => supInfo.moq || {}, [supInfo]);
+  const productsAll = useMemo(() => computeProducts({ bom: procBom, moqPriority, usageBySku, salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride }),
+    [procBom, moqPriority, usageBySku, leadFor, stockouts, skipStockoutMonths, outliers, outlierDecisions, salesData, stockMap, costMap, costHistory, minStockMap, supplierMap, moqMap, currencyMap, leadTimeMap, leadStats, leadAddTransit, monthsToStock, leadTime, incomingMap, overdueByProduct, avgWindowMonths, excludeCurrentMonth, supplierConcentration, exchangeRates, lastSupBySku, purchBySku, itemsExtra, orderBlock, packOverride]);
   const products = useMemo(() => productsAll.filter(p => !p.inactive), [productsAll]);
   useEffect(() => {
     if (!jumpPending || !productsAll.length) return;
@@ -3482,7 +3566,6 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
   }, [shipmentsEnriched]);
   // When will what's on order for a product arrive: the supplier's next shipment
   // from the forwarder file if there is one, otherwise the PO's expected date.
-  const shipLinks = useMemo(() => linkShipmentsToPOs({ shipments: shipmentsEnriched, orders: ordersEnriched, manual: shipPoManual }), [shipmentsEnriched, ordersEnriched, shipPoManual]);
   const productEta = useMemo(() => {
     const m = {};
     // suppliers where at least one PO is tied to a shipment: their other POs are NOT guessed onto a shipment
@@ -4401,7 +4484,7 @@ const renderProductRow = (p) => {
                     <option value="mto">לפי הזמנה — בלי מלאי ובלי התראות</option>
                     {(orderBlock.suppliers[p.supplier]==='phasing' || p.orderMark==='keep' || p.mtoAuto) && <option value="keep">ממשיכים להזמין</option>}
                   </select>
-                  {p.orderBlocked && <span className={`mr-2 text-[11px] ${muted}`}>{p.orderBlocked==='supplier' ? 'הספק בהפסקה' : p.orderBlocked==='mto' ? 'לפי הזמנה' : 'לא מזמינים'} — לא נכלל בהמלצות ובהתראות</span>}
+                  {p.orderBlocked && <span className={`mr-2 text-[11px] ${muted}`}>{p.orderBlocked==='supplier' ? 'הספק בהפסקה' : p.orderBlocked==='mto' ? 'לפי הזמנה' : p.orderBlocked==='kit' ? 'ערכה — מזמינים את הרכיבים' : 'לא מזמינים'} — לא נכלל בהמלצות ובהתראות</span>}
                 </dd>
                 {p.family && <><dt className={muted}>משפחת מוצר</dt><dd className={`font-semibold ${strong}`}>{p.family}{p.ownMade && <span className={`mr-2 text-[11px] px-1.5 py-0.5 rounded ${procChipCls('watch',isDarkMode)}`}>ייצור עצמי</span>}</dd></>}
                 {p.avgCostPriority>0 && <><dt className={muted}>עלות ממוצעת (Priority)</dt><dd className={`font-semibold ${strong}`}>{formatUnitCost(p.avgCostPriority, null)}</dd></>}
@@ -4821,6 +4904,92 @@ const renderProductRow = (p) => {
     );
   };
   // ══ STOCKOUTS: days without stock and the sales they likely cost ══
+  // ── Forecast accuracy (the server saves the plan's forecast once a month; here it is compared with real sales) ──
+  const forecastLog = useMemo(() => { try { return JSON.parse(localStorage.getItem('procForecastLog')||'{}') || {}; } catch { return {}; } }, []);
+  const accuracy = useMemo(() => {
+    if (!Object.keys(forecastLog).length) return null;
+    const act = {};
+    salesLinesForPlan.forEach(l => {
+      if (l.x || !l.k || !l.d) return; const m = l.d.slice(0, 7);
+      const add = (k, q) => { const key = k + '|' + m; act[key] = (act[key] || 0) + q; };
+      add(l.k, l.q || 0);
+      (procBom[l.k] || []).forEach(c => add(c.k, (l.q || 0) * c.q * (1 + (c.scrap || 0) / 100)));
+    });
+    const names = Object.fromEntries(productsAll.map(p => [p.sku, p.name]));
+    return forecastAccuracy(forecastLog, (k, m) => act[k + '|' + m] || 0, { currentMonth: new Date().toISOString().slice(0, 7), names });
+  }, [forecastLog, salesLinesForPlan, procBom, productsAll]);
+  const [bomMsg, setBomMsg] = useState('');
+  const refreshBom = async () => {
+    setBomMsg('קורא מפריוריטי…');
+    try {
+      const { data, error } = await supabase.functions.invoke('priority-sync', { body: { action: 'bom' } });
+      if (error) { let msg = error.message; try { const j = await error.context?.json?.(); if (j?.error) msg = j.error; } catch { /* generic */ } throw new Error(msg); }
+      setBomMsg(`נקרא: ${data.kits} ערכות · תנאי תשלום ל-${data.suppliers} ספקים · כמות מינימום ל-${data.moq} פריטים · ${data.supParts} מק"טי ספק (${data.rows} שורות). רענן את הדף כדי שהחישוב ישתמש בהם.`);
+    } catch (e) { setBomMsg(`לא הצליח: ${e.message || e}`); }
+  };
+  const renderAccuracy = () => {
+    const muted = isDarkMode?'text-slate-400':'text-slate-500', strong = isDarkMode?'text-slate-100':'text-slate-800';
+    const box = `rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`;
+    const a = accuracy;
+    const bias = (v) => v==null ? '—' : <span className={`font-bold tabular-nums ${Math.abs(v)<10?'':(v>0?(isDarkMode?'text-orange-300':'text-orange-600'):'text-red-500')}`} dir="ltr">{v>0?'+':''}{v}%</span>;
+    const items = a ? a.items.filter(x => x.act >= 3 || x.plan >= 3) : [];
+    const over = items.filter(x => x.biasPct != null && x.biasPct > 0).sort((x, y) => (y.plan - y.act) - (x.plan - x.act)).slice(0, 15);
+    const under = items.filter(x => x.biasPct != null && x.biasPct < 0).sort((x, y) => (x.plan - x.act) - (y.plan - y.act)).slice(0, 15);
+    const tbl = (rows, title, hint) => (
+      <div className={`${box} overflow-hidden`}>
+        <div className="px-5 pt-4 pb-2"><p className={`font-bold text-sm ${strong}`}>{title}</p><p className={`text-xs ${muted}`}>{hint}</p></div>
+        <div className="overflow-x-auto"><table className={`w-full text-xs text-right min-w-[560px] ${isDarkMode?'text-slate-300':'text-slate-600'}`}>
+          <thead className={isDarkMode?'bg-slate-900 text-slate-400':'bg-slate-50 text-slate-500'}><tr><th className="px-3 py-2">מוצר</th><th className="px-3 py-2">חודשים</th><th className="px-3 py-2">צפי</th><th className="px-3 py-2">נמכר</th><th className="px-3 py-2">סטייה</th></tr></thead>
+          <tbody className={`divide-y ${isDarkMode?'divide-slate-700/50':'divide-slate-100'}`}>{rows.map(x => (
+            <tr key={x.k}><td className="px-3 py-2"><button type="button" onClick={()=>{ const p = productsAll.find(q=>q.sku===x.k); if (p) setDrawerKey(p.key); }} className="underline text-right">{x.name}</button><span className={`block font-mono ${muted}`}>{x.k}</span></td>
+              <td className="px-3 py-2 tabular-nums">{x.months}</td><td className="px-3 py-2 tabular-nums">{Math.round(x.plan)}</td><td className="px-3 py-2 tabular-nums">{Math.round(x.act)}</td><td className="px-3 py-2">{bias(x.biasPct)}</td></tr>
+          ))}</tbody></table></div>
+      </div>
+    );
+    const kitsN = Object.keys(procBom).length;
+    return (
+      <div className="space-y-4 animate-in fade-in duration-300">
+        <div className={`${box} p-5`}>
+          <p className={`font-bold ${strong}`}>דיוק התחזית</p>
+          <p className={`text-xs mt-0.5 ${muted}`}>בתחילת כל חודש השרת שומר כמה התכנון מצפה שכל מוצר יימכר החודש (הביקוש שעליו בנויה המלצת ההזמנה, כולל עונתיות). אחרי שהחודש נגמר משווים למה שנמכר בפועל. <b>טעות ממוצעת</b> — כמה יחידות התחזית פספסה בסך הכל, ביחס למה שנמכר (פחות = טוב יותר). <b>הטיה</b> — חיובית: התחזית גבוהה מדי (קונים יותר מדי); שלילית: נמוכה מדי (סכנת חוסרים).</p>
+        </div>
+        {!a || !a.months.length ? (
+          <div className={`${box} p-6 text-sm ${muted}`}>
+            {Object.keys(forecastLog).length
+              ? <>התחזית של {(a?.pending || Object.keys(forecastLog)).map(m => `${m.slice(5)}/${m.slice(0,4)}`).join(', ')} נשמרה. ההשוואה הראשונה תופיע אחרי שהחודש ייגמר.</>
+              : 'עוד אין תחזית שמורה. השרת שומר אותה בתזכורת הבוקר הראשונה של כל חודש (מהיום — בבוקר הבא).'}
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              {[['טעות ממוצעת', a.wape!=null?`${a.wape}%`:'—'], ['הטיה', bias(a.biasPct)], ['חודשים שנבדקו', a.months.length], ['מוצרים', a.items.length]].map(([t, v]) => (
+                <div key={t} className={`${box} p-4`}><p className={`text-xs ${muted}`}>{t}</p><p className={`text-xl font-bold ${strong}`}>{v}</p></div>
+              ))}
+            </div>
+            <div className={`${box} overflow-hidden`}><div className="overflow-x-auto"><table className={`w-full text-xs text-right ${isDarkMode?'text-slate-300':'text-slate-600'}`}>
+              <thead className={isDarkMode?'bg-slate-900 text-slate-400':'bg-slate-50 text-slate-500'}><tr><th className="px-3 py-2">חודש</th><th className="px-3 py-2">מוצרים</th><th className="px-3 py-2">צפי (יח׳)</th><th className="px-3 py-2">נמכר (יח׳)</th><th className="px-3 py-2">טעות ממוצעת</th><th className="px-3 py-2">הטיה</th></tr></thead>
+              <tbody className={`divide-y ${isDarkMode?'divide-slate-700/50':'divide-slate-100'}`}>{a.months.map(m => <tr key={m.m}><td className="px-3 py-2">{m.m.slice(5)}/{m.m.slice(0,4)}</td><td className="px-3 py-2 tabular-nums">{m.n}</td><td className="px-3 py-2 tabular-nums">{m.plan.toLocaleString()}</td><td className="px-3 py-2 tabular-nums">{m.act.toLocaleString()}</td><td className="px-3 py-2 tabular-nums">{m.wape!=null?`${m.wape}%`:'—'}</td><td className="px-3 py-2">{bias(m.biasPct)}</td></tr>)}</tbody>
+            </table></div></div>
+            {over.length > 0 && tbl(over, 'התחזית גבוהה מדי', 'קונים יותר ממה שנמכר — כדאי לבדוק אם המכירות ירדו לטווח ארוך (ולשקול לקצר את חלון הממוצע)')}
+            {under.length > 0 && tbl(under, 'התחזית נמוכה מדי', 'נמכר יותר ממה שצפינו — סכנת חוסרים; אולי מגמת עלייה שהממוצע עוד לא תפס')}
+          </>
+        )}
+        <div className={`${box} p-5 space-y-2`}>
+          <p className={`font-bold text-sm ${strong}`}>נתונים נוספים מפריוריטי (קריאה בלבד, מתעדכן בסנכרון השבועי)</p>
+          <p className={`text-xs ${muted}`}>
+            עצי מוצר (ערכות): {kitsN ? `${kitsN} ערכות — כל מכירה של ערכה נספרת כביקוש לרכיבים שלה` : 'עוד לא נקראו'} ·
+            תנאי תשלום: {supInfo.bySup ? `${Object.keys(supInfo.bySup).length} ספקים` : 'עוד לא נקראו'} ·
+            כמויות מינימום: {supInfo.moq ? `${Object.keys(supInfo.moq).length} פריטים` : 'עוד לא נקראו'}
+            {supInfo.at ? ` · עודכן ${new Date(supInfo.at).toLocaleDateString('he-IL')}` : ''}
+          </p>
+          <div className="flex items-center gap-3 flex-wrap">
+            <button type="button" onClick={refreshBom} className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${isDarkMode?'border-slate-600 text-slate-200 hover:bg-slate-700':'border-slate-300 text-slate-700 hover:bg-slate-50'}`}>קרא עכשיו מפריוריטי</button>
+            {bomMsg && <span className={`text-xs ${muted}`}>{bomMsg}</span>}
+          </div>
+        </div>
+      </div>
+    );
+  };
   const renderStockouts = () => {
     const muted = isDarkMode?'text-slate-400':'text-slate-500';
     const strong = isDarkMode?'text-slate-100':'text-slate-800';
@@ -4962,6 +5131,8 @@ const renderProductRow = (p) => {
   // ── Supplier scorecard: price trend + customer returns on the supplier's products (+ on time) ──
   const supOfSku = useMemo(() => { const m = {}; products.forEach(p => { if (p.sku && p.supplier) m[p.sku] = p.supplier; }); return m; }, [products]);
   const supReturns = useMemo(() => supplierReturns(salesLines, k => supOfSku[k]), [salesLines, supOfSku]);
+  // reliability from what really happens: shipment arrival dates that moved, and how steady the measured lead time is
+  const supRel = useMemo(() => supplierReliabilityOf({ shipments: shipmentsEnriched, leadStats, sinceIso: new Date(Date.now() - 540*DAY_MS).toISOString().slice(0,10) }), [shipmentsEnriched, leadStats]);
   const scoreRows = useMemo(() => {
     const idx = Object.fromEntries(supIndex.map(x => [x.name, x]));
     return vendors.filter(v => v.name !== 'ספק לא ידוע').map(v => {
@@ -4969,9 +5140,10 @@ const renderProductRow = (p) => {
       return { name: v.name, ownMade: v.ownMade, items: v.items.length,
         curPct: pi ? pi.curPct : null, fxPct: pi ? pi.fxPct : null, ilsPct: pi ? pi.ilsPct : null, priceN: pi ? pi.n : 0,
         retRate: rt?.rate ?? null, retQ: rt?.retQ || 0, retV: rt?.retV || 0, soldQ: rt?.soldQ || 0, corrQ: rt?.corrQ || 0, topRet: rt?.products?.[0] || null, retProducts: rt?.products || [],
-        onTime: v.rel?.onTimePct ?? null, onTimeSrc: v.rel?.onTimeSource || null, spend12: v.pb?.spend12 || 0 };
+        onTime: v.rel?.onTimePct ?? null, onTimeSrc: v.rel?.onTimeSource || null, spend12: v.pb?.spend12 || 0,
+        rel: supRel[v.name] || null, relScore: supRel[v.name]?.score ?? null, delayedPct: supRel[v.name]?.delayedPct ?? null, leadMedian: supRel[v.name]?.leadMedian ?? null };
     });
-  }, [vendors, supIndex, supReturns]);
+  }, [vendors, supIndex, supReturns, supRel]);
   const renderScorecard = () => {
     const muted = isDarkMode?'text-slate-400':'text-slate-500', strong = isDarkMode?'text-slate-100':'text-slate-800';
     const pct = (v, bad = 3) => v==null ? <span className={muted}>—</span> : <span className={`font-bold tabular-nums ${v>=bad?'text-red-500':v<=-bad?'text-emerald-500':''}`} dir="ltr">{v>0?'+':''}{v.toFixed(1)}%</span>;
@@ -4981,7 +5153,7 @@ const renderProductRow = (p) => {
       <div className="space-y-4 animate-in fade-in duration-300">
         <div className={`p-5 rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
           <p className={`font-bold ${strong}`}>ציון ספקים</p>
-          <p className={`text-xs mt-0.5 ${muted}`}><b>מגמת מחירים</b> — אותם מוצרים, 6 החודשים האחרונים מול שנה קודם, משוקלל לפי כמות: כמה הספק העלה במטבע שלו, כמה הוסיף השער, וכמה יצא בשקלים. <b>החזרות</b> — יחידות שלקוחות החזירו מתוך מה שנמכר מהמוצרים של הספק ב-12 החודשים האחרונים. לחיצה על ספק פותחת את העמוד שלו.</p>
+          <p className={`text-xs mt-0.5 ${muted}`}><b>מגמת מחירים</b> — אותם מוצרים, 6 החודשים האחרונים מול שנה קודם, משוקלל לפי כמות: כמה הספק העלה במטבע שלו, כמה הוסיף השער, וכמה יצא בשקלים. <b>החזרות</b> — יחידות שלקוחות החזירו מתוך מה שנמכר מהמוצרים של הספק ב-12 החודשים האחרונים. <b>אמינות</b> (0–100) — מתחיל ב-100 ויורד על משלוחים שתאריך ההגעה שלהם נדחה (בקובץ המשלח, 18 חודשים), על אורך הדחיות ועל זמן אספקה שקופץ מהזמנה להזמנה. <b>זמן אספקה בפועל</b> — חציון הימים משליחת ההזמנה ועד חשבונית הספק, ± כמה הוא משתנה. לחיצה על ספק פותחת את העמוד שלו.</p>
         </div>
         <div className={`rounded-2xl border overflow-hidden ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
           <div className="overflow-x-auto">
@@ -4995,7 +5167,9 @@ const renderProductRow = (p) => {
                   {sortTh('score','retRate','החזרות',{className:'px-3 py-2.5',firstDir:'desc'})}
                   {sortTh('score','retV','שווי החזרות',{className:'px-3 py-2.5',firstDir:'desc'})}
                   {sortTh('score','topRet','מוחזר הכי הרבה',{className:'px-3 py-2.5',firstDir:'desc'})}
-                  {sortTh('score','onTime','הגיע בזמן',{className:'px-3 py-2.5',firstDir:'desc'})}
+                  {sortTh('score','relScore','אמינות',{className:'px-3 py-2.5',firstDir:'asc'})}
+                  {sortTh('score','delayedPct','משלוחים שנדחו',{className:'px-3 py-2.5',firstDir:'desc'})}
+                  {sortTh('score','leadMedian','זמן אספקה בפועל',{className:'px-3 py-2.5',firstDir:'desc'})}
                   {sortTh('score','spend12','קניות 12 ח׳',{className:'px-3 py-2.5',firstDir:'desc'})}
                 </tr>
               </thead>
@@ -5009,7 +5183,9 @@ const renderProductRow = (p) => {
                     <td className={`px-3 py-2.5 text-xs font-bold tabular-nums ${rateCls(x.retRate)}`}>{x.retRate==null ? '—' : `${x.retRate.toFixed(1)}%`}<span className={`block text-[10px] font-normal ${muted}`}>{x.retQ ? `${Math.round(x.retQ)} מתוך ${Math.round(x.soldQ).toLocaleString()}` : ''}</span></td>
                     <td className="px-3 py-2.5 text-xs tabular-nums">{x.retV ? formatShort(x.retV) : '—'}</td>
                     <td className="px-3 py-2.5 text-xs max-w-[220px]">{x.topRet ? <><span className={`block truncate ${strong}`} title={x.topRet.n}>{x.topRet.n}</span><span className={muted}>{Math.round(x.topRet.retQ)} יח׳{x.topRet.rate!=null?` · ${x.topRet.rate.toFixed(0)}%`:''}</span></> : '—'}</td>
-                    <td className="px-3 py-2.5 text-xs">{x.onTime==null ? '—' : `${x.onTime}%`}{x.onTimeSrc==='estimate' && <span className={`text-[10px] ${muted}`}> (הערכה)</span>}</td>
+                    <td className="px-3 py-2.5 text-xs">{x.relScore==null ? <span className={muted}>—</span> : <span className={`font-bold tabular-nums ${x.relScore>=80?(isDarkMode?'text-emerald-300':'text-emerald-600'):x.relScore>=60?(isDarkMode?'text-orange-300':'text-orange-600'):'text-red-500'}`}>{x.relScore}</span>}</td>
+                    <td className="px-3 py-2.5 text-xs tabular-nums">{x.rel?.ships ? <>{x.rel.delayed}/{x.rel.ships}{x.rel.delayed ? <span className={`block text-[10px] ${muted}`}>ממוצע {x.rel.avgDelay} ימי דחייה</span> : null}</> : '—'}</td>
+                    <td className="px-3 py-2.5 text-xs tabular-nums">{x.rel?.leadMedian!=null ? <>{x.rel.leadMedian} ימים{x.rel.leadN>=3 ? <span className={muted}> ±{x.rel.leadStd}</span> : null}<span className={`block text-[10px] ${muted}`}>{x.rel.leadN} אספקות{x.rel.transit!=null?` · שיט ${x.rel.transit} ימים`:''}</span></> : '—'}</td>
                     <td className="px-3 py-2.5 text-xs tabular-nums">{x.spend12 ? formatShort(x.spend12) : '—'}</td>
                   </tr>
                 ))}
@@ -5376,6 +5552,105 @@ const renderProductRow = (p) => {
     );
   };
 
+  // ── Open orders to look at: stuck lines, inactive items, what can wait and what can still be added ──
+  const [poReviewOpen, setPoReviewOpen] = useState(null);
+  const poReview = useMemo(() => {
+    const stale = ordersEnriched.filter(o => o.stale).sort((a, b) => (b.ageDays || 0) - (a.ageDays || 0));
+    const inactive = ordersEnriched.filter(o => o.inactiveItem && o.status !== 'received');
+    const postponeBySup = {};
+    products.filter(p => p.postponeQty > 0 && !p.orderBlocked).forEach(p => {
+      const lines = ordersEnriched.filter(o => (o.productKey === p.sku || o.productName === p.name) && o.status !== 'received' && !o.excluded);
+      const notShipped = lines.filter(o => !o.shipRef || (!o.shipRef.arrived && !o.shipRef.dep));
+      const s = (postponeBySup[p.supplier || 'ספק לא ידוע'] ||= { name: p.supplier || 'ספק לא ידוע', items: [], value: 0 });
+      const value = p.unitCost ? p.postponeQty * p.unitCost : 0;
+      s.items.push({ p, qty: p.postponeQty, value, pos: [...new Set(lines.map(o => o.poNumber).filter(Boolean))], canChange: notShipped.length > 0 });
+      s.value += value;
+    });
+    // suppliers with an order that has not left yet (not on a shipment, sent in the last 60 days): what else to add to it
+    const addBySup = {};
+    ordersEnriched.filter(o => o.status !== 'received' && !o.shipRef && o.ageDays != null && o.ageDays <= 60 && o.supplier).forEach(o => {
+      const s = (addBySup[o.supplier] ||= { name: o.supplier, pos: new Set(), items: [] }); if (o.poNumber) s.pos.add(o.poNumber);
+    });
+    Object.values(addBySup).forEach(s => {
+      s.items = products.filter(p => p.supplier === s.name && p.suggestedOrder > 0 && !p.orderBlocked && (p.status === 'now' || p.status === 'soon'))
+        .sort((a, b) => a.statusRank - b.statusRank || (b.orderCost || 0) - (a.orderCost || 0));
+      s.pos = [...s.pos];
+    });
+    return { stale, inactive, postpone: Object.values(postponeBySup).sort((a, b) => b.value - a.value),
+      add: Object.values(addBySup).filter(s => s.items.length).sort((a, b) => b.items.length - a.items.length) };
+  }, [ordersEnriched, products]);
+  const renderPoReview = () => {
+    const muted = isDarkMode?'text-slate-400':'text-slate-500', strong = isDarkMode?'text-slate-100':'text-slate-800';
+    const box = `rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`;
+    const { stale, inactive, postpone, add } = poReview;
+    const sections = [
+      ['stale', `שורות פתוחות יותר מחצי שנה בלי משלוח (${stale.length})`, stale.length, stale.filter(o => !o.excluded).length ? 'watch' : 'muted'],
+      ['inactive', `מוצר לא פעיל בפריוריטי בהזמנה פתוחה (${inactive.length})`, inactive.length, 'now'],
+      ['postpone', `אפשר לדחות או לבטל (${postpone.reduce((a, s) => a + s.items.length, 0)} מוצרים · ${formatShort(postpone.reduce((a, s) => a + s.value, 0))})`, postpone.length, 'watch'],
+      ['add', `אפשר להוסיף להזמנה שעוד לא יצאה (${add.length} ספקים)`, add.length, 'ok'],
+    ].filter(x => x[2]);
+    if (!sections.length) return null;
+    const td = 'px-3 py-2';
+    return (
+      <div className={box}>
+        <div className="px-5 pt-4 pb-2"><p className={`font-bold ${strong}`}>לבדיקה בהזמנות הפתוחות</p></div>
+        <ul className={`divide-y ${isDarkMode?'divide-slate-700/60':'divide-slate-100'}`}>
+          {sections.map(([id, title, , k]) => (
+            <li key={id}>
+              <button type="button" onClick={()=>setPoReviewOpen(poReviewOpen===id?null:id)} aria-expanded={poReviewOpen===id} className={`w-full text-right px-5 py-3 flex items-center gap-2 ${isDarkMode?'hover:bg-slate-700/30':'hover:bg-slate-50'}`}>
+                <span className={`text-xs font-semibold px-2 py-0.5 rounded ${procChipCls(k, isDarkMode)}`}>●</span>
+                <span className={`flex-1 text-sm font-semibold ${strong}`}>{title}</span>
+                <ChevronDown className={`w-4 h-4 transition-transform ${muted} ${poReviewOpen===id?'rotate-180':''}`}/>
+              </button>
+              {poReviewOpen===id && (
+                <div className="px-5 pb-4 overflow-x-auto">
+                  {id==='stale' && <>
+                    <p className={`text-xs mb-2 ${muted}`}>הכמות שלהן עדיין נספרת כ"בדרך" ומקטינה את ההמלצה להזמין. אם הספק לא ישלח אותן — סמן "לא לספור", וההמלצה תתעדכן מיד. אפשר לבטל את הסימון בכל רגע. (בפריוריטי לא משתנה כלום.)</p>
+                    <table className="w-full text-xs text-right min-w-[720px]"><thead className={muted}><tr><th className={td}>הזמנה</th><th className={td}>ספק</th><th className={td}>מוצר</th><th className={td}>כמות</th><th className={td}>פתוחה</th><th className={td}>נספרת כבדרך?</th></tr></thead>
+                      <tbody>{stale.map(o => (
+                        <tr key={o.id} className={o.excluded ? 'opacity-60' : ''}><td className={`${td} font-mono`}>{o.poNumber||'—'}</td><td className={td}>{o.supplier||'—'}</td><td className={td}>{o.productName}<span className={`block font-mono ${muted}`}>{o.productKey}</span></td>
+                          <td className={`${td} tabular-nums`}>{o.orderedQty}</td><td className={td}>{o.ageDays} ימים</td>
+                          <td className={td}><button type="button" onClick={()=>togglePoExclude(o.lineKey, !o.excluded)} className={`px-2.5 py-1 rounded-lg border font-semibold ${o.excluded?(isDarkMode?'border-slate-600 text-slate-300':'border-slate-300 text-slate-600'):'border-amber-400 text-amber-700 bg-amber-50'}`}>{o.excluded ? `לא נספרת (מ-${isoToDisplay(poExclude[o.lineKey]||'')}) · להחזיר` : 'נספרת · לא לספור'}</button></td></tr>
+                      ))}</tbody></table>
+                  </>}
+                  {id==='inactive' && <>
+                    <p className={`text-xs mb-2 ${muted}`}>המוצר מסומן "לא פעיל" בכרטיס הפריט בפריוריטי, אבל יש לו הזמנה פתוחה. כדאי לבדוק אם ההזמנה עדיין רלוונטית — או להחזיר את המוצר לפעיל.</p>
+                    <table className="w-full text-xs text-right min-w-[560px]"><thead className={muted}><tr><th className={td}>הזמנה</th><th className={td}>ספק</th><th className={td}>מוצר</th><th className={td}>כמות</th></tr></thead>
+                      <tbody>{inactive.map(o => <tr key={o.id}><td className={`${td} font-mono`}>{o.poNumber||'—'}</td><td className={td}>{o.supplier||'—'}</td><td className={td}>{o.productName}<span className={`block font-mono ${muted}`}>{o.productKey}</span></td><td className={`${td} tabular-nums`}>{o.orderedQty}</td></tr>)}</tbody></table>
+                  </>}
+                  {id==='postpone' && <>
+                    <p className={`text-xs mb-2 ${muted}`}>המלאי + ההזמנות הפתוחות כבר מעל מה שהתכנון צריך (זמן אספקה + חודשי מלאי + מלאי ביטחון). "אפשר לדחות" = הכמות שמעל היעד, עד גובה מה שבהזמנה. "עוד לא יצא" = ההזמנה עוד לא על משלוח — אפשר לבקש מהספק לדחות או להוריד.</p>
+                    {postpone.map(sp => (
+                      <div key={sp.name} className="mb-3">
+                        <p className={`text-xs font-bold ${strong}`}>{sp.name} · {formatShort(sp.value)}</p>
+                        <table className="w-full text-xs text-right min-w-[720px]"><thead className={muted}><tr><th className={td}>מוצר</th><th className={td}>מלאי</th><th className={td}>בדרך</th><th className={td}>יעד התכנון</th><th className={td}>אפשר לדחות</th><th className={td}>שווי</th><th className={td}>הזמנות</th></tr></thead>
+                          <tbody>{sp.items.sort((a,b)=>b.value-a.value).map(x => (
+                            <tr key={x.p.key}><td className={td}><button type="button" onClick={()=>setDrawerKey(x.p.key)} className="underline text-right">{x.p.name}</button><span className={`block font-mono ${muted}`}>{x.p.sku}</span></td>
+                              <td className={`${td} tabular-nums`}>{x.p.currentStock}</td><td className={`${td} tabular-nums`}>{x.p.incomingQty}</td><td className={`${td} tabular-nums`}>{Math.round(x.p.planTarget)}</td>
+                              <td className={`${td} tabular-nums font-bold`}>{x.qty}</td><td className={`${td} tabular-nums`}>{x.value ? formatShort(x.value) : '—'}</td>
+                              <td className={td}><span className="font-mono">{x.pos.join(', ')}</span>{x.canChange ? <span className="block text-emerald-600">עוד לא יצא</span> : <span className={`block ${muted}`}>כבר במשלוח</span>}</td></tr>
+                          ))}</tbody></table>
+                      </div>
+                    ))}
+                  </>}
+                  {id==='add' && <>
+                    <p className={`text-xs mb-2 ${muted}`}>לספקים האלה יש הזמנה מ-60 הימים האחרונים שעוד לא שויכה למשלוח — אולי אפשר לצרף אליה מוצרים שצריך להזמין בכל מקרה, ולחסוך משלוח נפרד.</p>
+                    {add.map(sp => (
+                      <div key={sp.name} className="mb-3">
+                        <p className={`text-xs font-bold ${strong}`}>{sp.name} · הזמנות פתוחות: <span className="font-mono">{sp.pos.join(', ')}</span></p>
+                        <table className="w-full text-xs text-right min-w-[560px]"><thead className={muted}><tr><th className={td}>מוצר</th><th className={td}>סטטוס</th><th className={td}>מלאי + בדרך</th><th className={td}>מומלץ להזמין</th><th className={td}>שווי</th></tr></thead>
+                          <tbody>{sp.items.map(p => <tr key={p.key}><td className={td}><button type="button" onClick={()=>setDrawerKey(p.key)} className="underline text-right">{p.name}</button><span className={`block font-mono ${muted}`}>{p.sku}</span></td><td className={td}><span className={`px-1.5 py-0.5 rounded ${procChipCls(p.status, isDarkMode)}`}>{PROC_STATUS_LABEL[p.status]}</span></td><td className={`${td} tabular-nums`}>{p.effectiveStock}</td><td className={`${td} tabular-nums font-bold`}>{p.suggestedOrder}</td><td className={`${td} tabular-nums`}>{p.orderCost ? formatShort(p.orderCost) : '—'}</td></tr>)}</tbody></table>
+                      </div>
+                    ))}
+                  </>}
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  };
   const renderExcess = () => {
     const muted = isDarkMode?'text-slate-400':'text-slate-500';
     const strong = isDarkMode?'text-slate-100':'text-slate-800';
@@ -5481,6 +5756,41 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
       window.XLSX.writeFile(wb, `רשימת_ייצור_${today.toISOString().slice(0,10)}.xlsx`);
     };
     setDocPreview({ kind:'print', title:`רשימת ייצור (${rows.length})`, html, onExcel });
+  };
+  // Order sheet for a supplier (English, to send to the supplier yourself): the quantities from this page,
+  // the supplier's own part numbers (from Priority, when they exist), packs and the last price. Nothing goes to Priority.
+  const openSupplierOrderSheet = (v) => {
+    const today = new Date();
+    const supPart = supInfo.supPart?.[v.name] || {};
+    const rows = v.items.filter(p => orderQtyFor(p) > 0).sort((a, b) => String(a.sku).localeCompare(String(b.sku)))
+      .map(p => {
+        const qty = orderQtyFor(p);
+        const price = p.unitCostOriginal ?? null, cur = p.currency || 'ILS';
+        return { sku: p.sku, sup: supPart[p.sku] || '', name: p.name, qty, pack: p.packSize > 1 ? p.packSize : null, packs: p.packSize > 1 ? Math.ceil(qty / p.packSize) : null, price, cur, total: price != null ? price * qty : null };
+      });
+    const totals = {}; rows.forEach(r => { if (r.total != null) totals[r.cur] = (totals[r.cur] || 0) + r.total; });
+    const fmt = (n) => n == null ? '' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+    const esc = (t) => String(t ?? '').replace(/[&<>"]/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c]));
+    const dateTxt = today.toLocaleDateString('en-GB');
+    const html = `<!doctype html><html lang="en" dir="ltr"><head><meta charset="utf-8"><title>Purchase request</title>
+<style>body{font-family:Arial,Helvetica,sans-serif;color:#0f172a;margin:24px}h1{font-size:20px;margin:0 0 4px}p{margin:0 0 12px;color:#475569;font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f1f5f9}
+td.n{text-align:right;font-variant-numeric:tabular-nums}td.he{direction:rtl;text-align:right}tfoot td{font-weight:bold}@media print{body{margin:10mm}}</style></head><body>
+<h1>Purchase request — ${esc(v.name)}</h1>
+<p>Doron Gates · ${esc(dateTxt)} · ${rows.length} items · Please confirm quantities, prices and the shipping date.</p>
+<table><thead><tr><th>#</th><th>Our code</th><th>Your code</th><th>Description</th><th>Qty</th><th>Packs</th><th>Unit price</th><th>Total</th></tr></thead><tbody>
+${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>${esc(r.sup)}</td><td class="he">${esc(r.name)}</td><td class="n"><b>${fmt(r.qty)}</b></td><td class="n">${r.packs ? `${r.packs} × ${r.pack}` : ''}</td><td class="n">${r.price != null ? `${fmt(r.price)} ${esc(r.cur)}` : ''}</td><td class="n">${r.total != null ? `${fmt(r.total)} ${esc(r.cur)}` : ''}</td></tr>`).join('')}
+</tbody><tfoot><tr><td colspan="7" class="n">Total (last known prices)</td><td class="n">${Object.entries(totals).map(([c, a]) => `${fmt(a)} ${esc(c)}`).join(' + ')}</td></tr></tfoot></table>
+<p style="margin-top:14px">Prices are the last prices we paid — for reference only.</p></body></html>`;
+    const onExcel = () => {
+      if (!window.XLSX) return;
+      const aoa = [['#','Our code','Your code','Description','Qty','Pack size','Packs','Unit price','Currency','Total'], ...rows.map((r, i) => [i + 1, r.sku, r.sup, r.name, r.qty, r.pack || '', r.packs || '', r.price ?? '', r.cur, r.total ?? ''])];
+      const wb = window.XLSX.utils.book_new(); const ws = window.XLSX.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = [{wch:4},{wch:16},{wch:16},{wch:44},{wch:8},{wch:9},{wch:7},{wch:11},{wch:8},{wch:12}];
+      window.XLSX.utils.book_append_sheet(wb, ws, 'Order');
+      window.XLSX.writeFile(wb, `PO_request_${String(v.name).replace(/[^\w\u0590-\u05FF-]+/g,'_').slice(0,40)}_${today.toISOString().slice(0,10)}.xlsx`);
+    };
+    setDocPreview({ kind:'print', title:`דף הזמנה לספק — ${v.name} (${rows.length})`, html, onExcel });
   };
   const renderVendors = () => {
     const muted = isDarkMode?'text-slate-400':'text-slate-500';
@@ -5785,6 +6095,10 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
             {v.ownMade && (
               <button type="button" disabled={!toOrder.length} onClick={()=>openProductionList(v)}
                 className="w-full py-2.5 rounded-xl bg-violet-600 text-white text-sm font-bold disabled:opacity-40 hover:bg-violet-700">רשימת ייצור — הדפסה / Excel</button>
+            )}
+            {!v.ownMade && (
+              <button type="button" disabled={!toOrder.length} onClick={()=>openSupplierOrderSheet(v)}
+                className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-sm font-bold disabled:opacity-40 hover:bg-blue-700">דף הזמנה לספק (אנגלית) — הדפסה / PDF / Excel</button>
             )}
             <button type="button" disabled={!toOrder.length} onClick={()=>copyVendorList(v)}
               className="w-full py-2.5 rounded-xl bg-slate-900 text-white text-sm font-bold disabled:opacity-40 hover:bg-slate-800">
@@ -6418,7 +6732,7 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
             const groups = [
               ['החלטות', [['suppliers','ספקים',null], ['products','כל המוצרים',null], ['schedule','לוח הזמנות', urgentSched>0?{n:urgentSched,k:'now'}:null]]],
               ['מעקב', [['shipments','משלוחים בדרך', shipDelayedCount>0?{n:`${shipDelayedCount} נדחו`,k:'watch'}:(activeShipCount?{n:activeShipCount,k:'muted'}:null)], ['orders','הזמנות פתוחות', lateCount>0?{n:`${lateCount} באיחור`,k:'now'}:(openOrders.length?{n:openOrders.length,k:'muted'}:null)], ['prices','מחירי רכש', priceUp>0?{n:`${priceUp} עליות`,k:'watch'}:null]]],
-              ['ניתוח', [['scorecard','ציון ספקים',null], ['blocked','לא מזמינים', (Object.keys(orderBlock.suppliers).length+Object.keys(orderBlock.products).length)?{n:Object.keys(orderBlock.suppliers).length+Object.values(orderBlock.products).filter(x=>x==='stop').length,k:'muted'}:null], ['whatif','תרחיש',null], ['dead','מלאי תקוע', deadStockData.length?{n:deadStockData.length,k:'muted'}:null], ['stockouts','חוסרים', null], ['excess','מלאי עודף', excessSummary.poCount?{n:`${excessSummary.poCount} עם הזמנה`,k:'watch'}:(excessData.length?{n:excessData.length,k:'muted'}:null)]]],
+              ['ניתוח', [['scorecard','ציון ספקים',null], ['blocked','לא מזמינים', (Object.keys(orderBlock.suppliers).length+Object.keys(orderBlock.products).length)?{n:Object.keys(orderBlock.suppliers).length+Object.values(orderBlock.products).filter(x=>x==='stop').length,k:'muted'}:null], ['whatif','תרחיש',null], ['dead','מלאי תקוע', deadStockData.length?{n:deadStockData.length,k:'muted'}:null], ['stockouts','חוסרים', null], ['accuracy','דיוק התחזית', null], ['excess','מלאי עודף', excessSummary.poCount?{n:`${excessSummary.poCount} עם הזמנה`,k:'watch'}:(excessData.length?{n:excessData.length,k:'muted'}:null)]]],
             ];
             return groups.map(([gLabel, tabs], gi) => (
               <React.Fragment key={gLabel}>
@@ -6469,6 +6783,8 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
               <span className={`text-xs ${isDarkMode?'text-slate-400':'text-slate-500'}`}>{openOrders.filter(o=>o.fromPriority).length} שורות מ-Priority · מתעדכן בכל סנכרון</span>
             </div>
           </div>
+
+          {renderPoReview()}
 
           {/* Upload error */}
           {ordersUploadError && (
@@ -6539,6 +6855,12 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
                   <h4 className={`text-sm font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}>
                     <Wallet className="w-4 h-4 text-emerald-500"/>תחזית תזרים — הזמנות פתוחות לפי חודש
                   </h4>
+                  <div className={`inline-flex rounded-lg border text-xs overflow-hidden ${isDarkMode?'border-slate-600':'border-slate-200'}`} role="group" aria-label="לפי מה לחשב">
+                    {[['payment','לפי מועד תשלום'],['arrival','לפי מועד הגעה']].map(([m,l]) => (
+                      <button key={m} type="button" aria-pressed={cfMode===m} onClick={()=>{ setCfMode(m); try { localStorage.setItem('procCfMode', m); } catch { /* */ } }}
+                        className={`px-2.5 py-1 font-semibold ${cfMode===m?'bg-emerald-600 text-white':(isDarkMode?'text-slate-300 hover:bg-slate-700':'text-slate-600 hover:bg-slate-50')}`}>{l}</button>
+                    ))}
+                  </div>
                   <span className={`text-xs ${isDarkMode?'text-slate-400':'text-slate-500'}`}>
                     סה"כ: <b className={isDarkMode?'text-emerald-400':'text-emerald-600'}>₪{cashFlowForecast.totalValue.toLocaleString()}</b>
                     {cashFlowForecast.lateCount>0 && <span className="mr-2 opacity-70">· {cashFlowForecast.lateCount} שורות שמועד ההגעה שלהן עבר ועוד לא נקלטו (₪{cashFlowForecast.lateValue.toLocaleString()}) נספרות בחודש הנוכחי</span>}
@@ -6562,6 +6884,7 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
                                   <p style={{color:isDarkMode?'#e2e8f0':'#1e293b', fontWeight:'bold', marginBottom:4}}>{label}</p>
                                   {row.actual>0 && <p style={{color:isDarkMode?'#93c5fd':'#1d4ed8'}}>בתאריך ידוע: {formatCurrency(row.actual)}</p>}
                                   {row.estimated>0 && <p style={{color:isDarkMode?'#fcd34d':'#b45309'}}>מוערך (הזמנה+זמן אספקה): {formatCurrency(row.estimated)}</p>}
+                                  {row.deposit>0 && <p style={{color:isDarkMode?'#cbd5e1':'#334155'}}>מתוכם מקדמות: {formatCurrency(row.deposit)}</p>}
                                   <p style={{color:isDarkMode?'#cbd5e1':'#334155', marginTop:2}}>{row.count} הזמנות · סה"כ {formatCurrency(row.value)}</p>
                                   <p style={{color:isDarkMode?'#6ee7b7':'#059669', fontSize:11, marginTop:2}}>מצטבר: {formatCurrency(row.cumulative)}</p>
                                 </div>
@@ -6585,8 +6908,11 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
                   </p>
                 )}
                 <p className={`text-[11px] mt-1.5 ${isDarkMode?'text-slate-500':'text-slate-400'}`}>
-                  כשאין תאריך אספקה צפוי בפועל, המשבצת מוערכת מתאריך ההזמנה + זמן האספקה (ספציפי לספק אם הוגדר, אחרת הסליידר הגלובלי) · תחזית תכנונית, לא כולל תנאי תשלום/אשראי ספק
+                  {cfMode==='payment'
+                    ? 'מועד התשלום = מועד ההגעה (מהמשלוח, מפריוריטי, או הערכה לפי זמן האספקה) + תנאי התשלום של הספק; מקדמה — ביום שליחת ההזמנה (מקדמה של הזמנה שכבר נשלחה נחשבת ששולמה). תשלום שמועדו עבר נספר בחודש הנוכחי.'
+                    : 'כשאין תאריך אספקה צפוי בפועל, המשבצת מוערכת מתאריך ההזמנה + זמן האספקה (ספציפי לספק אם הוגדר, אחרת הסליידר הגלובלי); הזמנה ששויכה למשלוח לוקחת את תאריך ההגעה שלו'}
                 </p>
+                {cfMode==='payment' && <PayTermsEditor open={termsOpen} onToggle={()=>setTermsOpen(v=>!v)} suppliers={[...new Set(ordersEnriched.filter(o=>o.status!=='received').map(o=>o.supplier).filter(Boolean))]} payTerms={payTerms} supInfo={supInfo} onChange={setPayTerm} isDarkMode={isDarkMode}/>}
               </div>
               {isNarrow ? (
                 <ul className={`divide-y ${isDarkMode?'divide-slate-700/60':'divide-slate-100'}`}>
@@ -6600,7 +6926,7 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
                         <b className={`shrink-0 text-sm tabular-nums ${isDarkMode?'text-blue-300':'text-blue-700'}`}>{o.orderedQty.toLocaleString()} יח׳</b>
                       </div>
                       <p className={`text-xs ${isDarkMode?'text-slate-400':'text-slate-500'}`}>
-                        <span className="font-mono font-semibold">{o.poNumber||'—'}</span>{o.poStatus?` · ${o.poStatus}`:''} · הוזמן {o.orderDate||'—'} · אספקה <span className={o.isOverdue?'text-red-500 font-bold':''}>{o.expectedDate||(o.expectedEst?`~${o.expectedEst} (משוער)`:'—')}{o.isOverdue?` (באיחור ${o.daysLate} ימים${o.overdueEstimated?' לפי ההערכה':''})`:''}</span>{o.valueILS!=null?` · ${formatCurrency(o.valueILS)}`:''}
+                        <span className="font-mono font-semibold">{o.poNumber||'—'}</span>{o.poStatus?` · ${o.poStatus}`:''} · הוזמן {o.orderDate||'—'} · אספקה <span className={o.isOverdue?'text-red-500 font-bold':''}>{o.expectedDate||(o.expectedEst?(o.expectedSrc==='ship'?`${o.expectedEst} (לפי משלוח)`:`~${o.expectedEst} (משוער)`):'—')}{o.stale?` · פתוחה ${o.ageDays} ימים${o.excluded?' (לא נספרת)':''}`:''}{o.inactiveItem?' · מוצר לא פעיל':''}{o.isOverdue?` (באיחור ${o.daysLate} ימים${o.overdueEstimated?' לפי ההערכה':''})`:''}</span>{o.valueILS!=null?` · ${formatCurrency(o.valueILS)}`:''}
                       </p>
                     </li>
                   ))}
@@ -6665,8 +6991,13 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
                           </td>
                           <td className={`px-4 py-3.5 text-xs ${isDarkMode?'text-slate-400':'text-slate-500'}`}>{order.orderDate||'—'}</td>
                           <td className={`px-4 py-3.5 text-xs ${isOverdue?'text-red-500 font-bold':(isDarkMode?'text-slate-400':'text-slate-500')}`}>
-                            {order.expectedDate||(order.expectedEst?<span title="אין תאריך אספקה בפריוריטי — תאריך השליחה + זמן האספקה של הספק">~{order.expectedEst} <span className="text-[10px]">(משוער)</span></span>:'—')}
+                            {order.expectedDate||(order.expectedEst?(order.expectedSrc==='ship'
+                              ? <span title={`לפי תאריך ההגעה של המשלוח ${order.shipRef?.cont||''}`}>{order.expectedEst} <span className="text-[10px]">(לפי משלוח {order.shipRef?.cont||''})</span></span>
+                              : <span title="אין תאריך אספקה בפריוריטי — תאריך השליחה + זמן האספקה של הספק">~{order.expectedEst} <span className="text-[10px]">(משוער)</span></span>):'—')}
+                            {order.shipRef?.arrived && <div className={`text-[10px] ${isDarkMode?'text-emerald-300':'text-emerald-700'}`}>המשלוח הגיע — ממתין לקליטה בפריוריטי</div>}
                             {isOverdue && <div className="text-[10px]">באיחור {order.daysLate} ימים{order.overdueEstimated?' (לפי ההערכה)':''}</div>}
+                            {order.stale && <div className={`text-[10px] ${isDarkMode?'text-amber-300':'text-amber-700'}`}>פתוחה {order.ageDays} ימים{order.excluded?' · לא נספרת כבדרך':''}</div>}
+                            {order.inactiveItem && <div className="text-[10px] text-red-500 font-semibold">מוצר לא פעיל בפריוריטי</div>}
                           </td>
                           <td className="px-4 py-3.5">
                             <span className={`inline-block text-xs px-2 py-1 rounded-lg border font-medium ${statusStyle}`}>{order.poStatus||statusLabel}</span>
@@ -6893,6 +7224,7 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
       {/* Dead Stock View */}
       {viewMode==='excess' && renderExcess()}
       {viewMode==='stockouts' && renderStockouts()}
+      {viewMode==='accuracy' && renderAccuracy()}
       {viewMode==='dead' && (
         <div className="space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-300">
           {/* Config + KPIs */}

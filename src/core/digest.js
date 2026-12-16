@@ -143,12 +143,16 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
   const leadStats = supplierLeadTimes({ purchaseLines, poMeta: sets.procPoMeta || {}, transitBySupplier, sinceIso: iso(now - 540 * DAY_MS) });
   const leadFor = makeLeadFor({ leadStats, importSuppliers: importSuppliersOf(purchaseLines), leadTimeMap: app.procurementLeadTime || {}, leadAddTransit: app.procLeadAddTransit || {}, leadTime: app.procDefaultLeadTime != null && Number.isFinite(Number(app.procDefaultLeadTime)) ? Number(app.procDefaultLeadTime) : 1 });
 
-  const ordersEnriched = enrichOrders({ openOrders, currencyMap, exchangeRates, costMap, leadFor });
+  // shipments ↔ POs first: a PO on a shipment takes the shipment's arrival date
+  const shipsAll = shipments.map(s => withShipSups({ ...s, matched: supOf(s), stage: shipmentStage(s, today), delayDays: s.change ? Math.round(daysBetween(s.change.from, s.change.to)) : 0 }, app.procShipExtraSups || {}));
+  const links = linkShipmentsToPOs({ shipments: shipsAll, orders: openOrders, manual: app.procShipPoLinks || {} });
+  const poExclude = app.procPoExclude || {};
+  const ordersEnriched = enrichOrders({ openOrders, currencyMap, exchangeRates, costMap, leadFor, shipByPo: links.shipByPo, exclude: poExclude, inactiveSkus: inactive });
   const purchBySku = {}, lastSupBySku = {};
   purchaseLines.forEach(l => { if (l.junk) return; (purchBySku[l.k] ||= []).push(l); if (!lastSupBySku[l.k]) lastSupBySku[l.k] = l; });
-  const productsAll = computeProducts({ usageBySku: usageFromSnapshots({ stockHistory: sets.stockHistory, purchaseLines, salesLines }), salesData, excludeCurrentMonth: app.excludeCurrentMonth !== false, avgWindowMonths: Number.isFinite(Number(app.procAvgWindow)) && app.procAvgWindow != null ? Number(app.procAvgWindow) : 12, stockouts, skipStockoutMonths: app.procSkipStockoutMonths !== '0' && app.procSkipStockoutMonths !== 0,
+  const productsAll = computeProducts({ bom: app.procBom?.kits || {}, moqPriority: app.procSupInfo?.moq || {}, usageBySku: usageFromSnapshots({ stockHistory: sets.stockHistory, purchaseLines, salesLines }), salesData, excludeCurrentMonth: app.excludeCurrentMonth !== false, avgWindowMonths: Number.isFinite(Number(app.procAvgWindow)) && app.procAvgWindow != null ? Number(app.procAvgWindow) : 12, stockouts, skipStockoutMonths: app.procSkipStockoutMonths !== '0' && app.procSkipStockoutMonths !== 0,
     stockMap, minStockMap: app.procurementMinStock || {}, lastSupBySku, supplierMap, costMap, itemsExtra: sets.procItemsExtra || {}, currencyMap, exchangeRates,
-    costHistory: app.procurementCostHistory || {}, purchBySku, leadFor, incomingMap: incomingMapOf(openOrders), overdueByProduct: overdueByProductOf(ordersEnriched),
+    costHistory: app.procurementCostHistory || {}, purchBySku, leadFor, incomingMap: incomingMapOf(openOrders, poExclude), overdueByProduct: overdueByProductOf(ordersEnriched),
     moqMap: app.procurementMOQ || {}, monthsToStock: Number(app.procMonthsToStock) || 2, supplierConcentration: supplierConcentrationOf(supplierMap), outliers, outlierDecisions: decisions, orderBlock: app.procOrderBlock || {}, packOverride: app.procPackSize || {} });
   const products = productsAll.filter(p => !p.inactive);
 
@@ -212,10 +216,8 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
       Object.entries(costMap).forEach(([k, v]) => { if (v > 0) catalog[k] = { p: v, cur: currencyMap[k] || 'ILS' }; });
       const blocked = new Set(products.filter(p => p.orderBlocked).map(p => p.sku));
       const pc = Object.values(priceCheck(hist, { now, poPrice, catalog, names })).filter(x => !blocked.has(x.k));
-      const shipsAll = shipments.map(s => withShipSups({ ...s, matched: supOf(s), stage: shipmentStage(s, today), delayDays: s.change ? Math.round(daysBetween(s.change.from, s.change.to)) : 0 }, app.procShipExtraSups || {}));
       // everything not yet marked received: at sea, waiting to sail, at the port / trucking
       const active = shipsAll.filter(s => s.stage.idx <= 2);
-      const links = linkShipmentsToPOs({ shipments: shipsAll, orders: ordersEnriched, manual: app.procShipPoLinks || {} });
       const arriving = active.filter(s => s.arr && s.arr >= today && s.arr <= wk);
       const inTransit = active.map(s => ({ id: s.id, sup: s.sups.length ? s.sups.join(' + ') : s.sup, sups: s.sups, fwdSup: s.sup, matched: s.sups.length > 0, cont: s.cont, file: s.file || '', arr: s.arr, dep: s.dep, stage: s.stage.label, stageIdx: s.stage.idx, sub: s.stage.sub,
         delivery: s.delivery || null, fromPort: s.from || '', toPort: s.to || '', mode: s.mode || '', gone: s.gone || null,
@@ -238,6 +240,17 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
       ships: delayed.map(s => ({ id: s.id, cont: s.cont, file: s.file || '', sup: s.sup, arr: s.arr, from: s.change?.from, delayDays: s.delayDays })),
     },
     lateShips,
+    // open PO lines to look at: half a year old with no shipment, or an item that is inactive in Priority
+    poIssues: {
+      stale: ordersEnriched.filter(o => o.stale && !o.excluded).map(o => ({ po: o.poNumber, sup: o.supplier, k: o.productKey, name: o.productName, qty: o.orderedQty, days: o.ageDays })).sort((a, b) => b.days - a.days),
+      inactive: ordersEnriched.filter(o => o.inactiveItem && o.status !== 'received').map(o => ({ po: o.poNumber, sup: o.supplier, k: o.productKey, name: o.productName, qty: o.orderedQty })),
+    },
+    // stock + open orders already above the plan: part of the open orders can wait
+    postpone: products.filter(p => p.postponeQty > 0 && !p.orderBlocked).map(p => ({ k: p.sku || p.key, name: p.name, sup: p.supplier || '', qty: p.postponeQty, value: p.unitCost ? Math.round(p.postponeQty * p.unitCost) : null }))
+      .sort((a, b) => (b.value || 0) - (a.value || 0)),
+    // what the plan expects each product to sell in the first month it covers (saved once a month for the accuracy check)
+    forecastSource: productsAll.filter(p => !p.inactive && !p.isKit && p.sku && (p.demandMonthly >= 1 || /^[AB]/.test(p.abc || '')) && p.demandMonthly > 0)
+      .map(p => { const f = p.seasonalityReliable && p.nextMonIdx >= 0 ? Math.max(0.5, Math.min(2, p.seasonalityIdx[p.nextMonIdx] || 1)) : 1; return { k: p.sku, plan: Math.round(p.demandMonthly * f * 10) / 10, fc: p.forecastNext }; }),
     week, productsUp: productMoves.up.slice(0, 10), productsDown: productMoves.down.slice(0, 6), returnSpikes,
     // second warehouse (גדיש): what to bring to the main one — the main has < N days of sales and גדיש has some
     gadishBring: (() => {
@@ -302,7 +315,13 @@ export const renderDigestHtml = (d, { siteUrl }) => {
       table(['ספק', 'שורות', 'איחור מרבי', 'הזמנות'], d.latePOs.slice(0, 8).map(s => [esc(s.name), s.lines, `${s.maxDays} ימים${s.est ? ' (משוער)' : ''}`, esc(s.pos.slice(0, 4).join(', '))])) +
       (d.delayed.length ? '<div style="height:10px"></div>' + table(['מכולה / תיק', 'ספק', 'הגעה', 'נדחה'], d.delayed.map(s => [contCell(s), esc(s.sup), esc(isoToDisplay(s.arr)), `${s.delayDays} ימים (היה ${esc(isoToDisplay(s.from))})`])) : '') +
       ((d.lateShips || []).length ? '<div style="height:10px"></div>' + p(`<b>משלוחים ידניים (אווירי / שליחויות) שעבר מועד ההגעה שלהם ולא סומנו שהגיעו:</b> ${d.lateShips.length}`) +
-        table(['ספק', 'חברה / מספר מעקב', 'שלב', 'היה אמור להגיע'], d.lateShips.slice(0, 10).map(x => [esc(x.sup || '—'), `${esc(x.carrier || '')} <span style="font-family:monospace">${esc(x.track || '')}</span>`, esc(x.status || ''), `${esc(isoToDisplay(x.arr))} (לפני ${x.days} ימים)`])) : ''), proc)}
+        table(['ספק', 'חברה / מספר מעקב', 'שלב', 'היה אמור להגיע'], d.lateShips.slice(0, 10).map(x => [esc(x.sup || '—'), `${esc(x.carrier || '')} <span style="font-family:monospace">${esc(x.track || '')}</span>`, esc(x.status || ''), `${esc(isoToDisplay(x.arr))} (לפני ${x.days} ימים)`])) : '') +
+      ((d.poIssues?.stale || []).length ? '<div style="height:10px"></div>' + p(`<b>שורות פתוחות יותר מחצי שנה בלי משלוח בדרך</b> — עדיין נספרות כ"בדרך"; אם לא יגיעו, לסמן באתר "לא לספור": ${d.poIssues.stale.length}`) +
+        table(['הזמנה', 'ספק', 'מוצר', 'כמות', 'פתוחה'], d.poIssues.stale.slice(0, 8).map(x => [esc(x.po || ''), esc(x.sup || ''), esc(x.name || x.k), x.qty ?? '—', `${x.days} ימים`])) : '') +
+      ((d.poIssues?.inactive || []).length ? '<div style="height:10px"></div>' + p(`<b style="color:#C8322B">מוצר לא פעיל בפריוריטי בהזמנה פתוחה:</b> ${d.poIssues.inactive.length}`) +
+        table(['הזמנה', 'ספק', 'מוצר', 'כמות'], d.poIssues.inactive.slice(0, 8).map(x => [esc(x.po || ''), esc(x.sup || ''), `${esc(x.name || '')}<br><span style="color:#94a3b8;font-size:11px">${esc(x.k || '')}</span>`, x.qty ?? '—'])) : '') +
+      ((d.postpone || []).length ? '<div style="height:10px"></div>' + p(`<b>אפשר לדחות</b> — המלאי וההזמנות הפתוחות כבר מעל מה שהתכנון צריך: ${d.postpone.length} מוצרים, שווי ${ils(d.postpone.reduce((a, x) => a + (x.value || 0), 0))}`) +
+        table(['מוצר', 'ספק', 'אפשר לדחות', 'שווי'], d.postpone.slice(0, 8).map(x => [esc(x.name), esc(x.sup || '—'), `${x.qty} יח׳`, x.value ? ils(x.value) : '—'])) : ''), proc)}
     ${sec('התייקרויות בחשבוניות ספק השבוע', table(['מוצר', 'ספק', 'קודם', 'עכשיו', 'שינוי'], d.priceUps.map(x => [prodLink(siteUrl, x.name, x.k || x.sku), esc(x.s), `${x.prevP} ${esc(x.cur)}`, `<b>${x.p} ${esc(x.cur)}</b>`, `<b style="color:#C8322B">${pctS(x.pct)}</b>`])), proc)}
     ${sec('מלאי עודף', p(`כסף שיושב במלאי עודף: <b>${ils(d.excessValue)}</b> · הזמנות פתוחות על מוצרים בעודף: <b>${d.excessPOCount}</b>`) +
       table(['מוצר', 'ספק', 'בהזמנה מיותרת', 'שווי'], d.excessPOs.map(x => [prodLink(siteUrl, x.name, x.k || x.sku), esc(x.supplier || '—'), `${x.poExcess} יח׳`, x.value ? ils(x.value) : '—'])), proc)}
