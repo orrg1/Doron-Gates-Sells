@@ -2,7 +2,7 @@
 // Uses the same model as the procurement page (procModel.js), so the numbers
 // in the email match the website.
 import { mergeLinesIntoMonthly, detectOutliers, saleLineId, supplierLeadTimes, matchShipSupplier, shipmentStage, daysBetween, stockTimelines, stockoutSummary,
-  purchasePriceHistory, priceIncreases, priceCheck, linkShipmentsToPOs, returnsAnalysis, productStartDates, inactiveSkusOf, withShipMarks, withShipSups, applyCardNames, DAY_MS, isoToDisplay } from './data.js';
+  purchasePriceHistory, priceIncreases, priceCheck, linkShipmentsToPOs, returnsAnalysis, productStartDates, inactiveSkusOf, withShipMarks, withShipSups, applyCardNames, DAY_MS, isoToDisplay, manualToShipments, manualLate } from './data.js';
 import { gadishBringList } from './warehouse.js';
 import { computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './procModel.js';
 
@@ -110,7 +110,9 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
   const salesLines = salesLinesAll.filter(l => !l.x);
   const purchaseLines = applyCardNames(sets.procPurchaseLines || [], app.procurementNames || {}, sets.procItemsExtra || {});
   // shipments the person marked as received are done — not "on the way" anymore
-  const shipments = withShipMarks(sets.procShipments || [], app.procShipReceived || {}, app.procShipDelivery || {});
+  const shipments = withShipMarks([...(sets.procShipments || []), ...manualToShipments(app.procShipManual, today)], app.procShipReceived || {}, app.procShipDelivery || {});
+  // hand-entered shipments (air / courier) whose expected arrival passed and that are not marked received
+  const lateShips = shipments.filter(s => manualLate(s, today)).map(s => ({ id: s.id, sup: s.sup, track: s.track, carrier: s.mode, arr: s.arr, status: s.event, days: Math.round(daysBetween(s.arr, today)) }));
   const stockMap = app.procurementStock || {};
   const supplierMap = app.procurementSupplier || {};
   const costMap = app.procurementCost || {}, currencyMap = app.procurementCurrency || {};
@@ -136,7 +138,8 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
   const knownSuppliers = [...new Set([...purchaseLines.map(l => l.s), ...Object.values(supplierMap).filter(Boolean), ...openOrders.map(o => o.supplier).filter(Boolean)])];
   const supOf = (s) => shipSupOverride[s.sup] === '' ? null : (shipSupOverride[s.sup] ?? matchShipSupplier(s.sup, knownSuppliers));
   const transitBySupplier = {};
-  shipments.forEach(s => { const sup = supOf(s); if (sup && s.dep && s.arr) { const d = daysBetween(s.dep, s.arr); if (d > 0 && d < 120) (transitBySupplier[sup] ||= []).push(d); } });
+  // sea transit only (a hand-entered air shipment would make a supplier's transit look days long)
+  shipments.forEach(s => { if (s.src === 'manual') return; const sup = supOf(s); if (sup && s.dep && s.arr) { const d = daysBetween(s.dep, s.arr); if (d > 0 && d < 120) (transitBySupplier[sup] ||= []).push(d); } });
   const leadStats = supplierLeadTimes({ purchaseLines, poMeta: sets.procPoMeta || {}, transitBySupplier, sinceIso: iso(now - 540 * DAY_MS) });
   const leadFor = makeLeadFor({ leadStats, importSuppliers: importSuppliersOf(purchaseLines), leadTimeMap: app.procurementLeadTime || {}, leadAddTransit: app.procLeadAddTransit || {}, leadTime: app.procDefaultLeadTime != null && Number.isFinite(Number(app.procDefaultLeadTime)) ? Number(app.procDefaultLeadTime) : 1 });
 
@@ -234,6 +237,7 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
           coverDays: p.effectiveCoverDays != null ? Math.round(p.effectiveCoverDays) : null, leadMonths: p.effectiveLeadTime, qty: p.suggestedOrder, abc: p.abc, ...(p.packSize > 1 ? { pack: p.packSize } : {}) })),
       ships: delayed.map(s => ({ id: s.id, cont: s.cont, file: s.file || '', sup: s.sup, arr: s.arr, from: s.change?.from, delayDays: s.delayDays })),
     },
+    lateShips,
     week, productsUp: productMoves.up.slice(0, 10), productsDown: productMoves.down.slice(0, 6), returnSpikes,
     // second warehouse (גדיש): what to bring to the main one — the main has < N days of sales and גדיש has some
     gadishBring: (() => {
@@ -296,7 +300,9 @@ export const renderDigestHtml = (d, { siteUrl }) => {
         + (d.toMake > d.toMakeList.length ? p(`<span style="font-size:12px;color:#64748b">ועוד ${d.toMake - d.toMakeList.length} — באתר</span>`) : '') : ''), proc)}
     ${sec('מה בדרך — באיחור ונדחה', p(`הזמנות רכש באיחור: <b>${d.latePOLines}</b> שורות`) +
       table(['ספק', 'שורות', 'איחור מרבי', 'הזמנות'], d.latePOs.slice(0, 8).map(s => [esc(s.name), s.lines, `${s.maxDays} ימים${s.est ? ' (משוער)' : ''}`, esc(s.pos.slice(0, 4).join(', '))])) +
-      (d.delayed.length ? '<div style="height:10px"></div>' + table(['מכולה / תיק', 'ספק', 'הגעה', 'נדחה'], d.delayed.map(s => [contCell(s), esc(s.sup), esc(isoToDisplay(s.arr)), `${s.delayDays} ימים (היה ${esc(isoToDisplay(s.from))})`])) : ''), proc)}
+      (d.delayed.length ? '<div style="height:10px"></div>' + table(['מכולה / תיק', 'ספק', 'הגעה', 'נדחה'], d.delayed.map(s => [contCell(s), esc(s.sup), esc(isoToDisplay(s.arr)), `${s.delayDays} ימים (היה ${esc(isoToDisplay(s.from))})`])) : '') +
+      ((d.lateShips || []).length ? '<div style="height:10px"></div>' + p(`<b>משלוחים ידניים (אווירי / שליחויות) שעבר מועד ההגעה שלהם ולא סומנו שהגיעו:</b> ${d.lateShips.length}`) +
+        table(['ספק', 'חברה / מספר מעקב', 'שלב', 'היה אמור להגיע'], d.lateShips.slice(0, 10).map(x => [esc(x.sup || '—'), `${esc(x.carrier || '')} <span style="font-family:monospace">${esc(x.track || '')}</span>`, esc(x.status || ''), `${esc(isoToDisplay(x.arr))} (לפני ${x.days} ימים)`])) : ''), proc)}
     ${sec('התייקרויות בחשבוניות ספק השבוע', table(['מוצר', 'ספק', 'קודם', 'עכשיו', 'שינוי'], d.priceUps.map(x => [prodLink(siteUrl, x.name, x.k || x.sku), esc(x.s), `${x.prevP} ${esc(x.cur)}`, `<b>${x.p} ${esc(x.cur)}</b>`, `<b style="color:#C8322B">${pctS(x.pct)}</b>`])), proc)}
     ${sec('מלאי עודף', p(`כסף שיושב במלאי עודף: <b>${ils(d.excessValue)}</b> · הזמנות פתוחות על מוצרים בעודף: <b>${d.excessPOCount}</b>`) +
       table(['מוצר', 'ספק', 'בהזמנה מיותרת', 'שווי'], d.excessPOs.map(x => [prodLink(siteUrl, x.name, x.k || x.sku), esc(x.supplier || '—'), `${x.poExcess} יח׳`, x.value ? ils(x.value) : '—'])), proc)}
@@ -360,7 +366,7 @@ export const pickMorningAlerts = (d, state = {}, snooze = {}, { now = Date.now()
   buy.forEach(x => { (groups[x.supplier || 'ספק לא ידוע'] ||= []).push(x); });
   const bySupplier = Object.entries(groups).map(([name, items]) => ({ name, items, newCount: items.filter(x => x.isNew).length, minCover: Math.min(...items.map(x => x.coverDays ?? 999)) }))
     .sort((a, b) => (b.newCount > 0) - (a.newCount > 0) || a.minCover - b.minCover || b.items.length - a.items.length);
-  return { current, buy, make, bySupplier, ownMadeDays, resolved, snoozedCount: snoozed.length, nextState: { items, lastSent: state.lastSent || null } };
+  return { current, buy, make, bySupplier, ownMadeDays, resolved, snoozedCount: snoozed.length, lateShips: d.lateShips || [], nextState: { items, lastSent: state.lastSent || null } };
 };
 export const renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
   const row = (cells) => `<tr>${cells.map(c => `<td align="right" style="padding:6px;border-bottom:1px solid #f1f5f9;font-size:13px;vertical-align:top">${c}</td>`).join('')}</tr>`;
@@ -380,7 +386,7 @@ export const renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
   }).join('');
   const shipRows = ships.map(x => row([contCell(x), esc(x.sup), esc(isoToDisplay(x.from || '')), `<b>${esc(isoToDisplay(x.arr || ''))}</b>`, `<b style="color:#C8322B">+${x.delayDays} ימים</b>`]));
   const newCount = m.current.filter(x => x.isNew).length;
-  const title = [buy.length ? `${buy.length} מוצרים להזמין מ-${(m.bySupplier || []).length} ספקים` : '', make.length ? `${make.length} לייצור` : ''].filter(Boolean).join(' · ') || 'הכל טופל';
+  const title = [buy.length ? `${buy.length} מוצרים להזמין מ-${(m.bySupplier || []).length} ספקים` : '', make.length ? `${make.length} לייצור` : '', (m.lateShips || []).length ? `${m.lateShips.length} משלוחים שעבר מועדם` : ''].filter(Boolean).join(' · ') || 'הכל טופל';
   return `<!doctype html><html dir="rtl" lang="he"><body style="margin:0;background:#f1f5f9;font-family:Arial,Helvetica,sans-serif">
   <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:16px 8px">
   <table width="100%" cellpadding="0" cellspacing="0" style="max-width:660px;width:100%;background:#fff;border-radius:12px;overflow:hidden" dir="rtl">
@@ -394,6 +400,9 @@ export const renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
     <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${cols('לייצר')}${make.slice(0, 25).map(x => itemRow(x, 'לייצר')).join('')}</table></td></tr>` : ''}
   ${gadish.length ? `<tr><td style="padding:14px 18px;border-top:1px solid #e2e8f0"><h2 style="margin:0 0 8px;font-size:15px;color:#0f172a">להביא מגדיש למגדל העמק (${gadish.length})</h2>
     <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${head(['מוצר', 'במגדל העמק', 'בגדיש', 'להביא'])}${gadish.slice(0, 25).map(x => row([`<b>${prodLink(siteUrl, x.n || x.k, x.k)}</b><br><span style="color:#94a3b8;font-size:11px">${esc(x.k)}${x.perDay ? ` · מספיק לכ-${x.coverDays} ימים` : ''}</span>`, Math.round(x.main * 100) / 100, Math.round(x.gadish * 100) / 100, `<b>${Math.round(x.qty * 100) / 100}</b>`])).join('')}</table></td></tr>` : ''}
+  ${(m.lateShips || []).length ? `<tr><td style="padding:14px 18px;border-top:1px solid #e2e8f0"><h2 style="margin:0 0 4px;font-size:15px;color:#0f172a">משלוחים (אווירי / שליחויות) שעבר מועד ההגעה שלהם (${m.lateShips.length})</h2>
+    <p style="margin:0 0 8px;font-size:12px;color:#64748b">לא סומנו באתר כ"הגיע". אם הגיעו — מסמנים באתר; אם לא — מעדכנים תאריך חדש.</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${head(['ספק', 'חברה / מספר מעקב', 'שלב', 'היה אמור להגיע'])}${m.lateShips.slice(0, 20).map(x => row([`<b>${esc(x.sup || '—')}</b>`, `${esc(x.carrier || '')}<br><span style="font-family:monospace;font-size:12px">${esc(x.track || '')}</span>`, esc(x.status || ''), `<b style="color:#C8322B">${esc(isoToDisplay(x.arr || ''))}</b><br><span style="font-size:11px;color:#64748b">לפני ${x.days} ימים</span>`])).join('')}</table></td></tr>` : ''}
   ${ships.length ? `<tr><td style="padding:14px 18px;border-top:1px solid #e2e8f0"><h2 style="margin:0 0 8px;font-size:15px;color:#0f172a">משלוחים שנדחו (${ships.length})</h2>
     <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${head(['מכולה', 'ספק', 'היה', 'עכשיו', 'דחייה'])}${shipRows.join('')}</table></td></tr>` : ''}
   <tr><td style="padding:12px 18px;border-top:1px solid #e2e8f0"><a href="${esc(siteUrl)}" style="color:#1F5FBF;font-size:13px">פתח באתר ←</a>

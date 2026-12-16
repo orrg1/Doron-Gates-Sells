@@ -14,7 +14,7 @@ import { supabase, flushAll, queueDataset, subscribeStatus } from './cloud.js';
 import YearCountPage from './YearCountPage.jsx';
 import { fetchItemPrices, fetchCustomersByPriceList } from './itemPrices.js';
 import { OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
-import { applyCardNames, applyCustomerNames, WALKIN_NAME, activeWatchOff, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups } from './core/data.js';
+import { applyCardNames, applyCustomerNames, WALKIN_NAME, activeWatchOff, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups, MANUAL_SHIP_STEPS, SHIP_CARRIERS_MANUAL, guessCarrier, manualTrackUrl, manualToShipments, manualLate } from './core/data.js';
 
 // Excel parsing ships with the site; the CDN copy (loaded later) is only a fallback.
 // Without this, uploads silently fail whenever the CDN is slow or blocked.
@@ -1469,7 +1469,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
 // Same numbers as the weekly email and the procurement page (buildDigest on the stored data).
 const OVERVIEW_APP_KEYS = ['procurementStock','procurementSupplier','procurementCost','procurementCurrency','exchangeRates','openOrders','procShipSupplierMap',
   'procOutlierDecisions','procurementLeadTime','procLeadAddTransit','excludeCurrentMonth','procSkipStockoutMonths','procurementMinStock','procurementCostHistory',
-  'procurementMOQ','procurementNames','prioritySyncAt','procAvgWindow','procMonthsToStock','procDefaultLeadTime','procOrderBlock','procShipPoLinks','procShipReceived','procShipDelivery','procShipExtraSups','procAlertSnooze','procOwnMadeAlertDays','procPackSize'];
+  'procurementMOQ','procurementNames','prioritySyncAt','procAvgWindow','procMonthsToStock','procDefaultLeadTime','procOrderBlock','procShipPoLinks','procShipReceived','procShipDelivery','procShipExtraSups','procAlertSnooze','procOwnMadeAlertDays','procPackSize','procShipManual'];
 const readAppState = (keys) => { const o = {}; keys.forEach(k => { let v = null; try { v = localStorage.getItem(k); } catch { /* none */ } if (v == null) return; try { o[k] = JSON.parse(v); } catch { o[k] = v; } }); return o; };
 const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpenProc, salesLines = [], stoppedCount = 0, dueCount = 0 }) => {
   const [sets, setSets] = useState(null);
@@ -2053,6 +2053,62 @@ const SupNames = ({ names }) => names.map((n, i) => <React.Fragment key={n}>{i >
 const Missing = () => <span className="text-orange-600 font-semibold">חסר</span>;
 // After the port: the person marks that the container is available for pickup, then that trucking is booked
 // (type: מכולנוע / רגילה, pickup date, free note). Saved per shipment (procShipDelivery).
+// A shipment entered by hand (air freight, UPS / FedEx / DHL) — new or edit.
+const ManualShipmentForm = ({ initial = null, suppliers = [], isDarkMode, onSave, onCancel }) => {
+  const [f, setF] = useState(() => initial ? { ...initial } : { kind: 'air', carrier: '', track: '', sup: '', from: '', dep: new Date().toISOString().slice(0, 10), arr: '', pcs: '', kg: '', note: '', status: 'waiting' });
+  const [carrierTouched, setCarrierTouched] = useState(!!initial?.carrier);
+  const set = (patch) => setF(prev => ({ ...prev, ...patch }));
+  const onTrack = (v) => { const g = guessCarrier(v); set({ track: v, ...(!carrierTouched && g ? { carrier: g, kind: g === 'air' ? 'air' : g === 'other' ? f.kind : 'courier' } : {}) }); };
+  const inp = `w-full mt-1 px-3 py-2 rounded-xl border text-sm ${isDarkMode ? 'bg-slate-900 border-slate-600 text-white' : 'bg-white border-slate-300'}`;
+  const lab = `text-xs font-semibold ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`;
+  const sel = isDarkMode ? { background: '#0f172a', color: '#f1f5f9' } : {};
+  const ok = f.sup && (f.track || f.note) && f.arr;
+  return (
+    <form onSubmit={e => { e.preventDefault(); if (ok) onSave(f); }} className={`rounded-2xl border p-5 space-y-3 ${isDarkMode ? 'bg-slate-800 border-blue-500/40' : 'bg-white border-blue-200'}`}>
+      <p className={`font-bold ${isDarkMode ? 'text-slate-100' : 'text-slate-800'}`}>{initial ? 'עריכת משלוח' : 'משלוח חדש (ידני)'}</p>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <label className={lab}>מספר מעקב / שטר מטען (AWB)
+          <input value={f.track} onChange={e => onTrack(e.target.value)} placeholder="1Z… / 123-45678901 / 10 ספרות…" className={`${inp} font-mono`} dir="ltr" />
+        </label>
+        <label className={lab}>חברה
+          <select value={f.carrier} onChange={e => { setCarrierTouched(true); const c = e.target.value; set({ carrier: c, kind: c === 'air' ? 'air' : c && c !== 'other' ? 'courier' : f.kind }); }} className={inp} style={sel}>
+            <option value="">—</option>
+            {Object.entries(SHIP_CARRIERS_MANUAL).map(([k, c]) => <option key={k} value={k}>{c.label}</option>)}
+          </select>
+        </label>
+        <label className={lab}>סוג
+          <select value={f.kind} onChange={e => set({ kind: e.target.value })} className={inp} style={sel}>
+            <option value="air">אווירי</option><option value="courier">שליחויות</option><option value="sea">ימי (לא בקובץ המשלח)</option>
+          </select>
+        </label>
+        <label className={lab}>ספק ב-Priority
+          <select value={f.sup} onChange={e => set({ sup: e.target.value })} className={inp} style={sel} required>
+            <option value="">בחר ספק…</option>
+            {suppliers.map(n => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </label>
+        <label className={lab}>מאיפה<input value={f.from} onChange={e => set({ from: e.target.value })} placeholder="עיר / מדינה" className={inp} /></label>
+        <label className={lab}>שלב
+          <select value={f.status} onChange={e => set({ status: e.target.value })} className={inp} style={sel}>
+            {MANUAL_SHIP_STEPS.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
+          </select>
+        </label>
+        <label className={lab}>יצא / נשלח<input type="date" value={f.dep} onChange={e => set({ dep: e.target.value })} className={inp} /></label>
+        <label className={lab}>הגעה משוערת<input type="date" value={f.arr} onChange={e => set({ arr: e.target.value })} className={inp} required /></label>
+        <div className="grid grid-cols-2 gap-2">
+          <label className={lab}>חבילות<input type="number" min="0" value={f.pcs} onChange={e => set({ pcs: e.target.value })} className={inp} /></label>
+          <label className={lab}>משקל (ק"ג)<input type="number" min="0" step="any" value={f.kg} onChange={e => set({ kg: e.target.value })} className={inp} /></label>
+        </div>
+      </div>
+      <label className={`${lab} block`}>הערה<input value={f.note} onChange={e => set({ note: e.target.value })} placeholder="מה במשלוח, מספר הזמנה, איש קשר…" className={inp} /></label>
+      <div className="flex gap-2">
+        <button type="submit" disabled={!ok} className="px-4 py-2 rounded-xl text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50">{initial ? 'שמור שינויים' : 'הוסף משלוח'}</button>
+        <button type="button" onClick={onCancel} className={`px-4 py-2 rounded-xl text-sm font-semibold border ${isDarkMode ? 'border-slate-600 text-slate-300' : 'border-slate-300 text-slate-700'}`}>ביטול</button>
+        {!ok && <span className={`text-xs self-center ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>צריך ספק, הגעה משוערת, ומספר מעקב (או הערה)</span>}
+      </div>
+    </form>
+  );
+};
 const ShipDeliveryPanel = ({ s, onChange, isDarkMode }) => {
   const d = s.delivery || {};
   const today = new Date().toISOString().slice(0, 10);
@@ -2322,6 +2378,31 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
     saveShipExtra({ byShip, byFwd: { ...(shipExtraSup.byFwd || {}), [s.sup]: list } });
   };
   const [shipFilter, setShipFilter] = useState('active');
+  // Shipments entered by hand (air / courier) — saved on the server; each change goes into its history.
+  const [shipManual, setShipManualState] = useState(() => { try { const v = JSON.parse(localStorage.getItem('procShipManual')||'[]'); return Array.isArray(v) ? v : []; } catch { return []; } });
+  const [shipForm, setShipForm] = useState(null); // null | 'new' | shipment id
+  const [myEmail, setMyEmail] = useState('');
+  useEffect(() => { supabase.auth.getUser().then(({ data }) => setMyEmail(data?.user?.email || '')).catch(() => {}); }, []);
+  const saveShipManual = (next) => { setShipManualState(next); try { localStorage.setItem('procShipManual', JSON.stringify(next)); } catch { /* best-effort */ } };
+  const upsertShipManual = (f) => {
+    const now = new Date().toISOString(), today = now.slice(0, 10), by = (myEmail || '').split('@')[0];
+    const clean = { ...f, pcs: f.pcs === '' ? null : Number(f.pcs) || null, kg: f.kg === '' ? null : Number(f.kg) || null, track: String(f.track || '').trim() };
+    const old = f.id ? shipManual.find(x => x.id === f.id) : null;
+    if (!old) {
+      saveShipManual([{ ...clean, id: `M-${Date.now().toString(36)}`, created: today, updated: now, by, history: [{ at: now, by, what: 'נוסף' }] }, ...shipManual]);
+      return;
+    }
+    const what = [];
+    const stepName = (id) => MANUAL_SHIP_STEPS.find(x => x.id === id)?.label || id;
+    if (old.status !== clean.status) what.push(`שלב: ${stepName(clean.status)}`);
+    if (old.arr !== clean.arr) what.push(`הגעה משוערת: ${isoToDisplay(old.arr) || '—'} ← ${isoToDisplay(clean.arr) || '—'}`);
+    if (old.track !== clean.track) what.push(`מספר מעקב: ${clean.track || '—'}`);
+    ['sup', 'from', 'dep', 'pcs', 'kg', 'note', 'carrier', 'kind'].forEach(k => { if ((old[k] ?? '') !== (clean[k] ?? '')) what.push(k === 'sup' ? `ספק: ${clean.sup}` : k === 'note' ? 'הערה עודכנה' : k === 'dep' ? `יצא: ${isoToDisplay(clean.dep)}` : 'פרטים עודכנו'); });
+    const change = old.arr && clean.arr && old.arr !== clean.arr ? { from: old.arr, to: clean.arr, at: today } : (old.change || null);
+    saveShipManual(shipManual.map(x => x.id === f.id ? { ...x, ...clean, change, updated: now, history: [...(x.history || []), ...(what.length ? [{ at: now, by, what: [...new Set(what)].join(' · ') }] : [])].slice(-60) } : x));
+  };
+  const setShipManualStatus = (id, status) => { const m = shipManual.find(x => x.id === id); if (m) upsertShipManual({ ...m, status }); };
+  const deleteShipManual = (id) => saveShipManual(shipManual.filter(x => x.id !== id));
   const [shipPoManual, setShipPoManual] = useState(() => { try { return JSON.parse(localStorage.getItem('procShipPoLinks')||'{}'); } catch { return {}; } });
   const saveShipPo = (next) => { setShipPoManual(next); try { localStorage.setItem('procShipPoLinks', JSON.stringify(next)); } catch { /* best-effort */ } };
   const [shipSupOverride, setShipSupOverride] = useState(() => { try { return JSON.parse(localStorage.getItem('procShipSupplierMap')||'{}'); } catch { return {}; } });
@@ -2666,15 +2747,15 @@ const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, car
     return [...set].sort((a,b)=>a.localeCompare(b,'he'));
   }, [purchaseLines, supplierMap, openOrders]);
   const todayIso = new Date().toISOString().slice(0,10);
-  const shipmentsEnriched = useMemo(() => withShipMarks(shipments, shipReceived, shipDelivery).map(s => {
+  const shipmentsEnriched = useMemo(() => withShipMarks([...shipments, ...manualToShipments(shipManual, todayIso)], shipReceived, shipDelivery).map(s => {
     const override = shipSupOverride[s.sup];
     const matched = override === '' ? null : (override ?? matchShipSupplier(s.sup, knownSuppliers));
     const stage = shipmentStage(s, todayIso);
     const delayDays = s.change ? Math.round(daysBetween(s.change.from, s.change.to)) : 0;
     const daysToArrival = s.arr ? Math.round(daysBetween(todayIso, s.arr)) : null;
-    return withShipSups({ ...s, matched, manual: override !== undefined, stage, delayDays, daysToArrival }, shipExtraSup);
+    return withShipSups({ ...s, matched, manual: override !== undefined, stage, delayDays, daysToArrival, late: manualLate(s, todayIso) }, shipExtraSup);
   // received last (newest first); the rest by arrival date, nearest first, no date at the bottom
-  }).sort((a,b) => (a.stage.idx===3) - (b.stage.idx===3) || (a.stage.idx===3 ? (b.received||'').localeCompare(a.received||'') : (a.arr||'9999').localeCompare(b.arr||'9999'))), [shipments, shipReceived, shipDelivery, shipExtraSup, shipSupOverride, knownSuppliers, todayIso]);
+  }).sort((a,b) => (a.stage.idx===3) - (b.stage.idx===3) || (a.stage.idx===3 ? (b.received||'').localeCompare(a.received||'') : (a.arr||'9999').localeCompare(b.arr||'9999'))), [shipments, shipManual, shipReceived, shipDelivery, shipExtraSup, shipSupOverride, knownSuppliers, todayIso]);
 
   // ── Supplier lead time from real orders (PO sent → supplier invoice) ──
   const [poMeta, setPoMeta] = useState({});
@@ -5745,6 +5826,10 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
             {fileBusy==='shipments'?<Loader2 className="w-4 h-4 animate-spin"/>:<Upload className="w-4 h-4"/>} {meta?'החלף בקובץ של היום':'העלה את קובץ המשלח'}
             <input type="file" accept=".xlsx,.xls" className="sr-only" onChange={e=>handleProcFile(e,'shipments')}/>
           </label>
+          <button type="button" onClick={()=>setShipForm('new')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold border ${isDarkMode?'border-blue-500/40 text-blue-300 hover:bg-blue-500/10':'border-blue-200 text-blue-700 bg-white hover:bg-blue-50'}`}>
+            <Plus className="w-4 h-4"/>משלוח ידני (אווירי / שליחויות)
+          </button>
           {shipmentsEnriched.length>1 && (
             <label className={`flex items-center gap-2 text-sm ${muted}`}>
               מיון
@@ -5762,6 +5847,9 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
           )}
           {fileMsg?.slot==='shipments' && <p className={`w-full text-xs font-semibold ${fileMsg.kind==='ok'?(isDarkMode?'text-emerald-300':'text-emerald-700'):(isDarkMode?'text-red-300':'text-red-700')}`}>{fileMsg.text}</p>}
         </div>
+        {shipForm && <ManualShipmentForm key={shipForm} isDarkMode={isDarkMode} suppliers={knownSuppliers}
+          initial={shipForm === 'new' ? null : shipManual.find(x => x.id === shipForm) || null}
+          onSave={f => { upsertShipManual(f); setShipForm(null); }} onCancel={() => setShipForm(null)}/>}
         {(() => {
           const cnt = { open: shipmentsEnriched.filter(x => x.stage.idx<2).length, port: shipmentsEnriched.filter(x => x.stage.idx===2).length, done: shipmentsEnriched.filter(x => x.stage.idx===3).length, all: shipmentsEnriched.length };
           const chips = [['open','בדרך',cnt.open],['port','בנמל / הובלה',cnt.port],['done','התקבלו',cnt.done],['all','הכל',cnt.all]];
@@ -5791,38 +5879,64 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                 <div className="min-w-0">
                   <p className={`text-lg font-bold leading-tight ${strong}`}>{s.sups.length ? <SupNames names={s.sups}/> : (s.sup || <Missing/>)}</p>
+                  {s.src === 'manual' ? (
+                    <p className={`text-xs ${muted}`}>
+                      <span className={`font-semibold px-1.5 py-0.5 rounded mr-0 ml-1 ${isDarkMode?'bg-blue-500/15 text-blue-200':'bg-blue-50 text-blue-800'}`}>ידני</span>
+                      {SHIP_CARRIERS_MANUAL[s.carrier]?.label || 'חברה לא ידועה'} · מספר מעקב <span className="font-mono" dir="ltr">{s.track || <Missing/>}</span>
+                    </p>
+                  ) : (
                   <p className={`text-xs ${muted}`}>
                     {s.matched && s.matched !== s.sup ? <>אצל המשלח: {s.sup} · </> : null}
                     מכולה <span className="font-mono">{s.cont || <Missing/>}</span>{s.file && <> · תיק <span className="font-mono">{s.file}</span></>}
                   </p>
+                  )}
                 </div>
                 {s.stage.idx===3 && <span className={`text-xs font-semibold px-2 py-0.5 rounded ${isDarkMode?'bg-emerald-500/15 text-emerald-300':'bg-emerald-50 text-emerald-800'}`}>✓ התקבל {isoToDisplay(s.received)}</span>}
-                {s.stage.idx===2 && <span className={`text-xs font-semibold px-2 py-0.5 rounded ${(s.stage.sub==='booked' ? (isDarkMode?'bg-emerald-500/15 text-emerald-300':'bg-emerald-50 text-emerald-800') : procChipCls('watch',isDarkMode))}`}>{shipDeliveryText(s, s.stage)}</span>}
+                {s.stage.idx===2 && s.src !== 'manual' && <span className={`text-xs font-semibold px-2 py-0.5 rounded ${(s.stage.sub==='booked' ? (isDarkMode?'bg-emerald-500/15 text-emerald-300':'bg-emerald-50 text-emerald-800') : procChipCls('watch',isDarkMode))}`}>{shipDeliveryText(s, s.stage)}</span>}
+                {s.src === 'manual' && s.stage.idx < 3 && <span className={`text-xs font-semibold px-2 py-0.5 rounded ${isDarkMode?'bg-slate-700 text-slate-200':'bg-slate-100 text-slate-700'}`}>{s.stage.label}</span>}
+                {s.late && <span className={`text-xs font-semibold px-2 py-0.5 rounded ${isDarkMode?'bg-red-500/20 text-red-300':'bg-red-50 text-red-700'}`}>עבר מועד ההגעה ({Math.round(daysBetween(s.arr, todayIso))} ימים) — לסמן שהגיע או לעדכן תאריך</span>}
                 {s.gone && <span className={`text-xs font-semibold px-2 py-0.5 rounded ${isDarkMode?'bg-slate-700 text-slate-300':'bg-slate-100 text-slate-600'}`} title={`לא הופיע בקובץ המשלח מאז ${isoToDisplay(s.gone)}`}>לא מופיע יותר בדוח המשלח</span>}
                 <span className={`text-sm ${muted}`}>{[s.mode, s.qty?`${s.qty} ${s.pkg||''}`.trim():'', s.from&&s.to?`מ-${s.from} ל-${s.to}`:''].filter(Boolean).join(' · ')}</span>
                 {s.delayDays>0 && <span className={`text-xs font-semibold px-2 py-0.5 rounded ${procChipCls('watch',isDarkMode)}`}>נדחה ב-{s.delayDays} ימים (היה {isoToDisplay(s.change.from)})</span>}
                 {s.delayDays<0 && <span className={`text-xs font-semibold px-2 py-0.5 rounded ${isDarkMode?'bg-emerald-500/15 text-emerald-300':'bg-emerald-50 text-emerald-700'}`}>הוקדם ב-{-s.delayDays} ימים</span>}
                 <div className="flex-1"/>
                 <div className="text-left">
-                  <p className={`text-xs ${muted}`}>הגעה לנמל</p>
+                  <p className={`text-xs ${muted}`}>{s.src === 'manual' ? 'הגעה משוערת' : 'הגעה לנמל'}</p>
                   <p className={`text-lg font-bold ${strong}`}>{s.arr ? isoToDisplay(s.arr) : <Missing/>}{s.daysToArrival!=null && s.daysToArrival>=0 && s.stage.idx<2 ? <span className={`text-xs font-normal mr-1 ${muted}`}>(עוד {s.daysToArrival} ימים)</span> : null}</p>
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={()=>markShipReceived(s.id, s.stage.idx!==3)}
+                <button type="button" onClick={()=>{ markShipReceived(s.id, s.stage.idx!==3); if (s.src === 'manual') { const now = new Date().toISOString(), by = (myEmail || '').split('@')[0]; saveShipManual(shipManual.map(x => x.id === s.id ? { ...x, updated: now, history: [...(x.history || []), { at: now, by, what: s.stage.idx!==3 ? 'סומן שהגיע' : 'בוטל סימון "הגיע"' }].slice(-60) } : x)); } }}
                   className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold border ${s.stage.idx===3?(isDarkMode?'border-slate-600 text-slate-300 hover:bg-slate-700':'border-slate-300 text-slate-600 hover:bg-slate-50'):'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700'}`}>
                   {s.stage.idx===3 ? <><RotateCcw className="w-4 h-4"/>בטל סימון "הגיע"</> : <><CheckCircle2 className="w-4 h-4"/>סמן שהגיע</>}
                 </button>
-                {containerLinks(s.cont).map(l => (
+                {s.src === 'manual' && (() => { const url = manualTrackUrl(s); return url ? (
+                  <a href={url} target="_blank" rel="noopener noreferrer"
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold border ${isDarkMode?'border-blue-500/40 text-blue-300 hover:bg-blue-500/10':'border-blue-200 text-blue-700 hover:bg-blue-50'}`}>
+                    <ExternalLink className="w-4 h-4"/>מעקב ב-{SHIP_CARRIERS_MANUAL[s.carrier]?.label}
+                  </a>) : null; })()}
+                {s.src === 'manual' && s.stage.idx < 3 && (
+                  <label className={`inline-flex items-center gap-1.5 text-sm ${muted}`}>שלב
+                    <select value={s.mstatus} onChange={e => setShipManualStatus(s.id, e.target.value)} aria-label="שלב המשלוח"
+                      style={isDarkMode?{background:'#0f172a',color:'#f1f5f9'}:{}} className={`px-2 py-1.5 rounded-lg border text-sm ${isDarkMode?'border-slate-600':'border-slate-300 bg-white'}`}>
+                      {MANUAL_SHIP_STEPS.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
+                    </select>
+                  </label>
+                )}
+                {s.src === 'manual' && <>
+                  <button type="button" onClick={() => setShipForm(s.id)} className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold border ${isDarkMode?'border-slate-600 text-slate-300 hover:bg-slate-700':'border-slate-300 text-slate-600 hover:bg-slate-50'}`}><Pencil className="w-4 h-4"/>עריכה / תאריך חדש</button>
+                  <button type="button" onClick={() => { if (window.confirm(`למחוק את המשלוח ${s.track || ''} מהאתר?`)) deleteShipManual(s.id); }} aria-label="מחיקת המשלוח" className={`p-2 rounded-xl ${muted} hover:text-red-600`}><Trash2 className="w-4 h-4"/></button>
+                </>}
+                {s.src !== 'manual' && containerLinks(s.cont).map(l => (
                   <a key={l.n} href={l.url} target="_blank" rel="noopener noreferrer"
                     className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold border ${isDarkMode?'border-blue-500/40 text-blue-300 hover:bg-blue-500/10':'border-blue-200 text-blue-700 hover:bg-blue-50'}`}>
                     <ExternalLink className="w-4 h-4"/>מעקב {l.carrier ? `ב-${l.carrier}` : 'מכולה'}{containerLinks(s.cont).length>1 ? ` · ${l.n}` : ''}
                   </a>
                 ))}
               </div>
-              {s.stage.idx < 3 && <ShipDeliveryPanel s={s} onChange={patch => setDelivery(s.id, patch)} isDarkMode={isDarkMode}/>}
+              {s.stage.idx < 3 && s.src !== 'manual' && <ShipDeliveryPanel s={s} onChange={patch => setDelivery(s.id, patch)} isDarkMode={isDarkMode}/>}
               <div className="flex items-center" aria-label={`שלב: ${s.stage.label}`}>
-                {STAGES.map((l,i) => (
+                {(s.src === 'manual' ? ['ממתין לאיסוף', 'בדרך', 'בארץ / מכס', 'התקבל'] : STAGES).map((l,i) => (
                   <React.Fragment key={l}>
                     {i>0 && <div className={`flex-1 h-0.5 ${i<=s.stage.idx?'bg-blue-600':(isDarkMode?'bg-slate-700':'bg-slate-200')}`}/>}
                     <div className="flex flex-col items-center gap-1 px-2">
@@ -5833,9 +5947,14 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
                 ))}
               </div>
               <div className={`grid grid-cols-2 md:grid-cols-4 gap-3 text-sm`}>
-                <div><p className={`text-xs ${muted}`}>הפלגה</p><p className={strong}>{s.dep?isoToDisplay(s.dep):<Missing/>}</p></div>
+                <div><p className={`text-xs ${muted}`}>{s.src === 'manual' ? 'יצא' : 'הפלגה'}</p><p className={strong}>{s.dep?isoToDisplay(s.dep):<Missing/>}</p></div>
+                {s.src === 'manual' ? <>
+                  <div><p className={`text-xs ${muted}`}>חבילות / משקל</p><p className={strong}>{[s.qty ? `${s.qty} חבילות` : '', s.kg ? `${s.kg} ק"ג` : ''].filter(Boolean).join(' · ') || <Missing/>}</p></div>
+                  <div><p className={`text-xs ${muted}`}>הערה</p><p className={strong}>{s.ref||<Missing/>}</p></div>
+                </> : <>
                 <div><p className={`text-xs ${muted}`}>אירוע אחרון אצל המשלח</p><p className={strong}>{s.event||<Missing/>}</p></div>
                 <div><p className={`text-xs ${muted}`}>אסמכתא</p><p className={strong}>{s.ref||<Missing/>}</p></div>
+                </>}
                 <div>
                   <label htmlFor={`shipsup-${s.id}`} className={`text-xs ${muted}`}>ספק ב-Priority</label>
                   <select id={`shipsup-${s.id}`} value={s.manual ? (shipSupOverride[s.sup]||'') : '__auto'} onChange={e=>setShipSupplier(s.sup, e.target.value)}
@@ -5912,6 +6031,14 @@ ${rows.map(x => `<tr${x.urgent?' class="u"':''}><td>${esc(x.sku)}</td><td>${esc(
                   </div>
                 )}
               </div>
+              {s.src === 'manual' && (s.history || []).length > 0 && (
+                <details className="text-xs">
+                  <summary className={`cursor-pointer ${muted}`}>היסטוריית עדכונים ({s.history.length})</summary>
+                  <ul className={`mt-1.5 space-y-0.5 ${muted}`}>
+                    {[...s.history].reverse().map((h, i) => <li key={i}>{new Date(h.at).toLocaleString('he-IL',{day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'})} · {h.by || '—'} · {h.what}</li>)}
+                  </ul>
+                </details>
+              )}
             </section>
           );
         })}

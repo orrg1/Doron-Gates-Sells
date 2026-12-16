@@ -448,6 +448,10 @@ var mergeShipmentFile = (prevList = [], parsed = [], today = (/* @__PURE__ */ ne
 };
 var shipmentStage = (s, todayIso) => {
   if (s.received) return { idx: 3, label: "\u05D4\u05EA\u05E7\u05D1\u05DC", sub: "received" };
+  if (s.src === "manual") {
+    const st = MANUAL_SHIP_STEPS.find((x) => x.id === s.mstatus) || MANUAL_SHIP_STEPS[0];
+    return { idx: st.idx, label: st.label, sub: `m-${st.id}` };
+  }
   const d = s.delivery || {};
   if (d.booked) return { idx: 2, label: "\u05D4\u05D5\u05D1\u05DC\u05D4 \u05EA\u05D5\u05D0\u05DE\u05D4", sub: "booked" };
   if (d.avail) return { idx: 2, label: "\u05D6\u05DE\u05D9\u05DF \u05DC\u05D0\u05D9\u05E1\u05D5\u05E3", sub: "avail" };
@@ -456,6 +460,52 @@ var shipmentStage = (s, todayIso) => {
   if (!s.arr || s.arr > todayIso) return { idx: 1, label: "\u05D1\u05D3\u05E8\u05DA", sub: "sea" };
   return { idx: 2, label: "\u05D1\u05E0\u05DE\u05DC", sub: "port" };
 };
+var MANUAL_SHIP_STEPS = [
+  { id: "waiting", label: "\u05DE\u05DE\u05EA\u05D9\u05DF \u05DC\u05D0\u05D9\u05E1\u05D5\u05E3 \u05D0\u05E6\u05DC \u05D4\u05E1\u05E4\u05E7", idx: 0 },
+  { id: "transit", label: "\u05D1\u05D3\u05E8\u05DA", idx: 1 },
+  { id: "landed", label: "\u05E0\u05D7\u05EA \u05D1\u05D0\u05E8\u05E5", idx: 2 },
+  { id: "customs", label: "\u05D1\u05E9\u05D7\u05E8\u05D5\u05E8 \u05DE\u05DB\u05E1", idx: 2 },
+  { id: "ready", label: "\u05D6\u05DE\u05D9\u05DF \u05DC\u05D0\u05D9\u05E1\u05D5\u05E3 / \u05D1\u05D4\u05D5\u05D1\u05DC\u05D4", idx: 2 }
+];
+var SHIP_CARRIERS_MANUAL = {
+  ups: { label: "UPS", url: (n) => `https://www.ups.com/track?loc=he_IL&tracknum=${encodeURIComponent(n)}` },
+  fedex: { label: "FedEx", url: (n) => `https://www.fedex.com/fedextrack/?trknbr=${encodeURIComponent(n)}` },
+  dhl: { label: "DHL", url: (n) => `https://www.dhl.com/il-he/home/tracking/tracking-express.html?submit=1&tracking-id=${encodeURIComponent(n)}` },
+  air: { label: "\u05DE\u05D8\u05E2\u05DF \u05D0\u05D5\u05D5\u05D9\u05E8\u05D9", url: (n) => {
+    const d = String(n).replace(/\D/g, "");
+    return `https://www.track-trace.com/aircargo#${d.length === 11 ? `${d.slice(0, 3)}-${d.slice(3)}` : d}`;
+  } },
+  other: { label: "\u05D0\u05D7\u05E8", url: null }
+};
+var manualToShipments = (list = [], today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)) => (Array.isArray(list) ? list : []).filter((m) => m && m.id && !m.deleted).map((m) => ({
+  id: m.id,
+  src: "manual",
+  sup: m.sup || "",
+  from: m.from || "",
+  to: "\u05D9\u05E9\u05E8\u05D0\u05DC",
+  dep: m.dep || "",
+  arr: m.arr || "",
+  mode: m.carrier === "air" ? "\u05DE\u05D8\u05E2\u05DF \u05D0\u05D5\u05D5\u05D9\u05E8\u05D9" : [SHIP_CARRIERS_MANUAL[m.carrier]?.label || "", m.kind === "sea" ? "\u05D9\u05DE\u05D9" : m.kind === "courier" ? "\u05E9\u05DC\u05D9\u05D7\u05D5\u05D9\u05D5\u05EA" : "\u05D0\u05D5\u05D5\u05D9\u05E8\u05D9"].filter(Boolean).join(" \xB7 "),
+  transport: m.kind === "sea" ? "Sea" : "Air",
+  cont: m.track || "",
+  file: "",
+  ref: m.note || "",
+  qty: m.pcs || null,
+  pkg: m.pcs ? "\u05D7\u05D1\u05D9\u05DC\u05D5\u05EA" : "",
+  kg: m.kg || null,
+  event: (MANUAL_SHIP_STEPS.find((x) => x.id === m.status) || MANUAL_SHIP_STEPS[0]).label,
+  change: m.change || null,
+  firstSeen: m.created || today,
+  lastSeen: today,
+  mstatus: m.status || "waiting",
+  carrier: m.carrier || "",
+  track: m.track || "",
+  kind: m.kind || "air",
+  history: m.history || [],
+  by: m.by || "",
+  updated: m.updated || m.created || ""
+}));
+var manualLate = (s, todayIso) => s.src === "manual" && !s.received && !!s.arr && s.arr < todayIso;
 var withShipMarks = (shipments = [], received = {}, delivery = {}) => shipments.map((s) => {
   const r = received[s.id], d = delivery[s.id];
   return r || d ? { ...s, ...r ? { received: r } : {}, ...d ? { delivery: d } : {} } : s;
@@ -2180,7 +2230,8 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
   const salesLinesAll = applyCardNames(sets.procSalesLines || [], app.procurementNames || {}, sets.procItemsExtra || {});
   const salesLines = salesLinesAll.filter((l) => !l.x);
   const purchaseLines = applyCardNames(sets.procPurchaseLines || [], app.procurementNames || {}, sets.procItemsExtra || {});
-  const shipments = withShipMarks(sets.procShipments || [], app.procShipReceived || {}, app.procShipDelivery || {});
+  const shipments = withShipMarks([...sets.procShipments || [], ...manualToShipments(app.procShipManual, today)], app.procShipReceived || {}, app.procShipDelivery || {});
+  const lateShips = shipments.filter((s) => manualLate(s, today)).map((s) => ({ id: s.id, sup: s.sup, track: s.track, carrier: s.mode, arr: s.arr, status: s.event, days: Math.round(daysBetween(s.arr, today)) }));
   const stockMap = app.procurementStock || {};
   const supplierMap = app.procurementSupplier || {};
   const costMap = app.procurementCost || {}, currencyMap = app.procurementCurrency || {};
@@ -2206,6 +2257,7 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
   const supOf = (s) => shipSupOverride[s.sup] === "" ? null : shipSupOverride[s.sup] ?? matchShipSupplier(s.sup, knownSuppliers);
   const transitBySupplier = {};
   shipments.forEach((s) => {
+    if (s.src === "manual") return;
     const sup = supOf(s);
     if (sup && s.dep && s.arr) {
       const d = daysBetween(s.dep, s.arr);
@@ -2387,6 +2439,7 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
       })),
       ships: delayed.map((s) => ({ id: s.id, cont: s.cont, file: s.file || "", sup: s.sup, arr: s.arr, from: s.change?.from, delayDays: s.delayDays }))
     },
+    lateShips,
     week,
     productsUp: productMoves.up.slice(0, 10),
     productsDown: productMoves.down.slice(0, 6),
@@ -2484,7 +2537,7 @@ var renderDigestHtml = (d, { siteUrl }) => {
     <tr><td style="background:#0f172a;color:#fff;padding:18px 22px"><div style="font-size:18px;font-weight:bold">\u05E1\u05D9\u05DB\u05D5\u05DD \u05E9\u05D1\u05D5\u05E2\u05D9 \u2014 \u05E8\u05DB\u05E9 \u05D5\u05DE\u05DB\u05D9\u05E8\u05D5\u05EA</div>
       <div style="font-size:12px;opacity:.75;margin-top:4px">${esc(isoToDisplay(d.today))}${d.syncAt ? ` \xB7 \u05E0\u05EA\u05D5\u05E0\u05D9 Priority \u05DE-${esc(new Date(d.syncAt).toLocaleString("he-IL", { timeZone: "Asia/Jerusalem", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }))}` : ""}</div></td></tr>
     ${sec("\u05DE\u05D4 \u05DC\u05D4\u05D6\u05DE\u05D9\u05DF \u05D4\u05E9\u05D1\u05D5\u05E2", p(`<b>${d.toOrderNow}</b> \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05DC\u05D4\u05D6\u05DE\u05D9\u05DF \u05E2\u05DB\u05E9\u05D9\u05D5 \xB7 \u05E9\u05D5\u05D5\u05D9 \u05DE\u05E9\u05D5\u05E2\u05E8 \u05E9\u05DC \u05DB\u05DC \u05D4\u05D4\u05DE\u05DC\u05E6\u05D5\u05EA <b>${ils(d.toOrderTotal)}</b>`) + p("<b>\u05DC\u05D4\u05D6\u05DE\u05D9\u05DF \u05DE\u05E1\u05E4\u05E7\u05D9\u05DD</b>") + table(["\u05E1\u05E4\u05E7", "\u05DE\u05D5\u05E6\u05E8\u05D9\u05DD", "\u05D3\u05D7\u05D5\u05E3", "\u05E9\u05D5\u05D5\u05D9 \u05DE\u05E9\u05D5\u05E2\u05E8", "\u05D6\u05DE\u05DF \u05D0\u05E1\u05E4\u05E7\u05D4"], d.toOrder.slice(0, 12).map((s) => [esc(s.name), s.n, s.now ? `<b style="color:#C8322B">${s.now}</b>` : "\u2014", s.value ? ils(s.value) : "\u2014", `${s.lead} \u05D7\u05F3`])) + ((d.toMakeList || []).length ? '<div style="height:12px"></div>' + p(`<b>\u05DC\u05D9\u05D9\u05E6\u05D5\u05E8</b> \u2014 ${d.toMake} \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD${d.toMakeNow ? ` (\u05DE\u05D4\u05DD <b style="color:#C8322B">${d.toMakeNow}</b> \u05D3\u05D7\u05D5\u05E4\u05D9\u05DD)` : ""}`) + table(["\u05DE\u05D5\u05E6\u05E8", "\u05DE\u05DC\u05D0\u05D9", "\u05DE\u05E1\u05E4\u05D9\u05E7 \u05DC", "\u05DC\u05D9\u05D9\u05E6\u05E8"], d.toMakeList.map((x) => [`${x.now ? '<b style="color:#C8322B">\u25CF</b> ' : ""}${prodLink(siteUrl, x.name, x.k || x.sku)}<br><span style="color:#94a3b8;font-size:11px">${esc(x.sku || "")}</span>`, x.stock ?? "\u2014", x.coverDays == null ? "\u2014" : `${x.coverDays} \u05D9\u05DE\u05D9\u05DD`, `<b>${(x.qty || 0).toLocaleString("en-US")}</b>`])) + (d.toMake > d.toMakeList.length ? p(`<span style="font-size:12px;color:#64748b">\u05D5\u05E2\u05D5\u05D3 ${d.toMake - d.toMakeList.length} \u2014 \u05D1\u05D0\u05EA\u05E8</span>`) : "") : ""), proc)}
-    ${sec("\u05DE\u05D4 \u05D1\u05D3\u05E8\u05DA \u2014 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8 \u05D5\u05E0\u05D3\u05D7\u05D4", p(`\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05E8\u05DB\u05E9 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8: <b>${d.latePOLines}</b> \u05E9\u05D5\u05E8\u05D5\u05EA`) + table(["\u05E1\u05E4\u05E7", "\u05E9\u05D5\u05E8\u05D5\u05EA", "\u05D0\u05D9\u05D7\u05D5\u05E8 \u05DE\u05E8\u05D1\u05D9", "\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA"], d.latePOs.slice(0, 8).map((s) => [esc(s.name), s.lines, `${s.maxDays} \u05D9\u05DE\u05D9\u05DD${s.est ? " (\u05DE\u05E9\u05D5\u05E2\u05E8)" : ""}`, esc(s.pos.slice(0, 4).join(", "))])) + (d.delayed.length ? '<div style="height:10px"></div>' + table(["\u05DE\u05DB\u05D5\u05DC\u05D4 / \u05EA\u05D9\u05E7", "\u05E1\u05E4\u05E7", "\u05D4\u05D2\u05E2\u05D4", "\u05E0\u05D3\u05D7\u05D4"], d.delayed.map((s) => [contCell(s), esc(s.sup), esc(isoToDisplay(s.arr)), `${s.delayDays} \u05D9\u05DE\u05D9\u05DD (\u05D4\u05D9\u05D4 ${esc(isoToDisplay(s.from))})`])) : ""), proc)}
+    ${sec("\u05DE\u05D4 \u05D1\u05D3\u05E8\u05DA \u2014 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8 \u05D5\u05E0\u05D3\u05D7\u05D4", p(`\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05E8\u05DB\u05E9 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8: <b>${d.latePOLines}</b> \u05E9\u05D5\u05E8\u05D5\u05EA`) + table(["\u05E1\u05E4\u05E7", "\u05E9\u05D5\u05E8\u05D5\u05EA", "\u05D0\u05D9\u05D7\u05D5\u05E8 \u05DE\u05E8\u05D1\u05D9", "\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA"], d.latePOs.slice(0, 8).map((s) => [esc(s.name), s.lines, `${s.maxDays} \u05D9\u05DE\u05D9\u05DD${s.est ? " (\u05DE\u05E9\u05D5\u05E2\u05E8)" : ""}`, esc(s.pos.slice(0, 4).join(", "))])) + (d.delayed.length ? '<div style="height:10px"></div>' + table(["\u05DE\u05DB\u05D5\u05DC\u05D4 / \u05EA\u05D9\u05E7", "\u05E1\u05E4\u05E7", "\u05D4\u05D2\u05E2\u05D4", "\u05E0\u05D3\u05D7\u05D4"], d.delayed.map((s) => [contCell(s), esc(s.sup), esc(isoToDisplay(s.arr)), `${s.delayDays} \u05D9\u05DE\u05D9\u05DD (\u05D4\u05D9\u05D4 ${esc(isoToDisplay(s.from))})`])) : "") + ((d.lateShips || []).length ? '<div style="height:10px"></div>' + p(`<b>\u05DE\u05E9\u05DC\u05D5\u05D7\u05D9\u05DD \u05D9\u05D3\u05E0\u05D9\u05D9\u05DD (\u05D0\u05D5\u05D5\u05D9\u05E8\u05D9 / \u05E9\u05DC\u05D9\u05D7\u05D5\u05D9\u05D5\u05EA) \u05E9\u05E2\u05D1\u05E8 \u05DE\u05D5\u05E2\u05D3 \u05D4\u05D4\u05D2\u05E2\u05D4 \u05E9\u05DC\u05D4\u05DD \u05D5\u05DC\u05D0 \u05E1\u05D5\u05DE\u05E0\u05D5 \u05E9\u05D4\u05D2\u05D9\u05E2\u05D5:</b> ${d.lateShips.length}`) + table(["\u05E1\u05E4\u05E7", "\u05D7\u05D1\u05E8\u05D4 / \u05DE\u05E1\u05E4\u05E8 \u05DE\u05E2\u05E7\u05D1", "\u05E9\u05DC\u05D1", "\u05D4\u05D9\u05D4 \u05D0\u05DE\u05D5\u05E8 \u05DC\u05D4\u05D2\u05D9\u05E2"], d.lateShips.slice(0, 10).map((x) => [esc(x.sup || "\u2014"), `${esc(x.carrier || "")} <span style="font-family:monospace">${esc(x.track || "")}</span>`, esc(x.status || ""), `${esc(isoToDisplay(x.arr))} (\u05DC\u05E4\u05E0\u05D9 ${x.days} \u05D9\u05DE\u05D9\u05DD)`])) : ""), proc)}
     ${sec("\u05D4\u05EA\u05D9\u05D9\u05E7\u05E8\u05D5\u05D9\u05D5\u05EA \u05D1\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05E1\u05E4\u05E7 \u05D4\u05E9\u05D1\u05D5\u05E2", table(["\u05DE\u05D5\u05E6\u05E8", "\u05E1\u05E4\u05E7", "\u05E7\u05D5\u05D3\u05DD", "\u05E2\u05DB\u05E9\u05D9\u05D5", "\u05E9\u05D9\u05E0\u05D5\u05D9"], d.priceUps.map((x) => [prodLink(siteUrl, x.name, x.k || x.sku), esc(x.s), `${x.prevP} ${esc(x.cur)}`, `<b>${x.p} ${esc(x.cur)}</b>`, `<b style="color:#C8322B">${pctS(x.pct)}</b>`])), proc)}
     ${sec("\u05DE\u05DC\u05D0\u05D9 \u05E2\u05D5\u05D3\u05E3", p(`\u05DB\u05E1\u05E3 \u05E9\u05D9\u05D5\u05E9\u05D1 \u05D1\u05DE\u05DC\u05D0\u05D9 \u05E2\u05D5\u05D3\u05E3: <b>${ils(d.excessValue)}</b> \xB7 \u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05E4\u05EA\u05D5\u05D7\u05D5\u05EA \u05E2\u05DC \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05D1\u05E2\u05D5\u05D3\u05E3: <b>${d.excessPOCount}</b>`) + table(["\u05DE\u05D5\u05E6\u05E8", "\u05E1\u05E4\u05E7", "\u05D1\u05D4\u05D6\u05DE\u05E0\u05D4 \u05DE\u05D9\u05D5\u05EA\u05E8\u05EA", "\u05E9\u05D5\u05D5\u05D9"], d.excessPOs.map((x) => [prodLink(siteUrl, x.name, x.k || x.sku), esc(x.supplier || "\u2014"), `${x.poExcess} \u05D9\u05D7\u05F3`, x.value ? ils(x.value) : "\u2014"])), proc)}
     ${sec("\u05DE\u05DB\u05D9\u05E8\u05D5\u05EA", p(`7 \u05D4\u05D9\u05DE\u05D9\u05DD \u05D4\u05D0\u05D7\u05E8\u05D5\u05E0\u05D9\u05DD: <b>${ils(d.week.v)}</b>${d.week.lastYear ? ` \xB7 \u05D0\u05D5\u05EA\u05D5 \u05E9\u05D1\u05D5\u05E2 \u05D0\u05E9\u05EA\u05E7\u05D3 ${ils(d.week.lastYear)} (<b>${pctS((d.week.v / d.week.lastYear - 1) * 100)}</b>)` : ""}`) + ((d.productsUp || []).length ? '<div style="height:6px"></div>' + p("<b>\u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05D1\u05E2\u05DC\u05D9\u05D9\u05D4</b> \u2014 \u05E0\u05DE\u05DB\u05E8 \u05D1-30 \u05D4\u05D9\u05DE\u05D9\u05DD \u05D4\u05D0\u05D7\u05E8\u05D5\u05E0\u05D9\u05DD \u05DE\u05D5\u05DC \u05D4\u05DE\u05DE\u05D5\u05E6\u05E2 \u05D4\u05D7\u05D5\u05D3\u05E9\u05D9 \u05D4\u05E8\u05D2\u05D9\u05DC \u05E9\u05DC\u05D5 \u05D1\u05E9\u05E0\u05D4 \u05E9\u05DC\u05E4\u05E0\u05D9 (\u05DE\u05D0\u05D6 \u05E9\u05D4\u05D2\u05D9\u05E2 \u05DC\u05DE\u05DC\u05D0\u05D9, \u05D1\u05DC\u05D9 \u05D9\u05DE\u05D9\u05DD \u05E9\u05D4\u05D9\u05D4 \u05D7\u05E1\u05E8)") + table(["\u05DE\u05D5\u05E6\u05E8", "30 \u05D9\u05D5\u05DD", "\u05DE\u05DE\u05D5\u05E6\u05E2 \u05E8\u05D2\u05D9\u05DC \u05DC\u05D7\u05D5\u05D3\u05E9", "\u05E9\u05D9\u05E0\u05D5\u05D9", "\u05DE\u05DC\u05D0\u05D9 \u05DE\u05E1\u05E4\u05D9\u05E7 \u05DC"], d.productsUp.map((x) => [`${prodLink(siteUrl, x.name, x.k || x.sku)}<br><span style="color:#94a3b8;font-size:11px">${esc(x.k)}${moveNote(x)}</span>`, x.q.toLocaleString("en-US"), x.isNew ? "\u05D7\u05D3\u05E9" : x.noPrev ? "\u05DC\u05D0 \u05E0\u05DE\u05DB\u05E8" : x.prevQ.toLocaleString("en-US"), x.pct != null ? `<b style="color:#2E8B57">${pctS(x.pct)}</b>` : "\u2014", x.coverWeeks == null ? "\u2014" : x.coverWeeks < 4 ? `<b style="color:#C8322B">${x.coverWeeks} \u05E9\u05D1\u05D5\u05E2\u05D5\u05EA</b>` : `${x.coverWeeks} \u05E9\u05D1\u05D5\u05E2\u05D5\u05EA`])) : "") + ((d.productsDown || []).length ? '<div style="height:10px"></div>' + p("<b>\u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05D1\u05D9\u05E8\u05D9\u05D3\u05D4</b> \u2014 \u05D0\u05D5\u05EA\u05D5 \u05D7\u05D9\u05E9\u05D5\u05D1; \u05DE\u05D5\u05E6\u05E8 \u05E9\u05D4\u05D9\u05D4 \u05D7\u05E1\u05E8 \u05D1\u05DE\u05DC\u05D0\u05D9 \u05DC\u05D0 \u05DE\u05D5\u05E4\u05D9\u05E2 \u05DB\u05D0\u05DF") + table(["\u05DE\u05D5\u05E6\u05E8", "30 \u05D9\u05D5\u05DD", "\u05DE\u05DE\u05D5\u05E6\u05E2 \u05E8\u05D2\u05D9\u05DC \u05DC\u05D7\u05D5\u05D3\u05E9", "\u05E9\u05D9\u05E0\u05D5\u05D9"], d.productsDown.map((x) => [`${prodLink(siteUrl, x.name, x.k || x.sku)}<br><span style="color:#94a3b8;font-size:11px">${esc(x.k)}${moveNote(x)}</span>`, x.q.toLocaleString("en-US"), x.prevQ.toLocaleString("en-US"), `<b style="color:#C8322B">${pctS(x.pct)}</b>`])) : "") + (d.returnSpikes.length ? '<div style="height:6px"></div>' + p("<b>\u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05E2\u05DD \u05D4\u05E8\u05D1\u05D4 \u05D4\u05D7\u05D6\u05E8\u05D5\u05EA \u05D1-30 \u05D4\u05D9\u05DE\u05D9\u05DD \u05D4\u05D0\u05D7\u05E8\u05D5\u05E0\u05D9\u05DD:</b>") + table(["\u05DE\u05D5\u05E6\u05E8", "\u05E0\u05DE\u05DB\u05E8\u05D5", "\u05D7\u05D6\u05E8\u05D5", "\u05D0\u05D7\u05D5\u05D6"], d.returnSpikes.map((x) => [esc(x.n), x.soldQ, x.retQ, `<b style="color:#C8322B">${x.rate.toFixed(0)}%</b>`])) : ""), proc)}
@@ -2531,7 +2584,7 @@ var pickMorningAlerts = (d, state = {}, snooze = {}, { now = Date.now(), ownMade
     (groups[x.supplier || "\u05E1\u05E4\u05E7 \u05DC\u05D0 \u05D9\u05D3\u05D5\u05E2"] ||= []).push(x);
   });
   const bySupplier = Object.entries(groups).map(([name, items2]) => ({ name, items: items2, newCount: items2.filter((x) => x.isNew).length, minCover: Math.min(...items2.map((x) => x.coverDays ?? 999)) })).sort((a, b) => (b.newCount > 0) - (a.newCount > 0) || a.minCover - b.minCover || b.items.length - a.items.length);
-  return { current, buy, make, bySupplier, ownMadeDays, resolved, snoozedCount: snoozed.length, nextState: { items, lastSent: state.lastSent || null } };
+  return { current, buy, make, bySupplier, ownMadeDays, resolved, snoozedCount: snoozed.length, lateShips: d.lateShips || [], nextState: { items, lastSent: state.lastSent || null } };
 };
 var renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
   const row = (cells) => `<tr>${cells.map((c) => `<td align="right" style="padding:6px;border-bottom:1px solid #f1f5f9;font-size:13px;vertical-align:top">${c}</td>`).join("")}</tr>`;
@@ -2556,7 +2609,7 @@ var renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
   }).join("");
   const shipRows = ships.map((x) => row([contCell(x), esc(x.sup), esc(isoToDisplay(x.from || "")), `<b>${esc(isoToDisplay(x.arr || ""))}</b>`, `<b style="color:#C8322B">+${x.delayDays} \u05D9\u05DE\u05D9\u05DD</b>`]));
   const newCount = m.current.filter((x) => x.isNew).length;
-  const title = [buy.length ? `${buy.length} \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05DC\u05D4\u05D6\u05DE\u05D9\u05DF \u05DE-${(m.bySupplier || []).length} \u05E1\u05E4\u05E7\u05D9\u05DD` : "", make.length ? `${make.length} \u05DC\u05D9\u05D9\u05E6\u05D5\u05E8` : ""].filter(Boolean).join(" \xB7 ") || "\u05D4\u05DB\u05DC \u05D8\u05D5\u05E4\u05DC";
+  const title = [buy.length ? `${buy.length} \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05DC\u05D4\u05D6\u05DE\u05D9\u05DF \u05DE-${(m.bySupplier || []).length} \u05E1\u05E4\u05E7\u05D9\u05DD` : "", make.length ? `${make.length} \u05DC\u05D9\u05D9\u05E6\u05D5\u05E8` : "", (m.lateShips || []).length ? `${m.lateShips.length} \u05DE\u05E9\u05DC\u05D5\u05D7\u05D9\u05DD \u05E9\u05E2\u05D1\u05E8 \u05DE\u05D5\u05E2\u05D3\u05DD` : ""].filter(Boolean).join(" \xB7 ") || "\u05D4\u05DB\u05DC \u05D8\u05D5\u05E4\u05DC";
   return `<!doctype html><html dir="rtl" lang="he"><body style="margin:0;background:#f1f5f9;font-family:Arial,Helvetica,sans-serif">
   <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:16px 8px">
   <table width="100%" cellpadding="0" cellspacing="0" style="max-width:660px;width:100%;background:#fff;border-radius:12px;overflow:hidden" dir="rtl">
@@ -2570,6 +2623,9 @@ var renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
     <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${cols("\u05DC\u05D9\u05D9\u05E6\u05E8")}${make.slice(0, 25).map((x) => itemRow(x, "\u05DC\u05D9\u05D9\u05E6\u05E8")).join("")}</table></td></tr>` : ""}
   ${gadish.length ? `<tr><td style="padding:14px 18px;border-top:1px solid #e2e8f0"><h2 style="margin:0 0 8px;font-size:15px;color:#0f172a">\u05DC\u05D4\u05D1\u05D9\u05D0 \u05DE\u05D2\u05D3\u05D9\u05E9 \u05DC\u05DE\u05D2\u05D3\u05DC \u05D4\u05E2\u05DE\u05E7 (${gadish.length})</h2>
     <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${head(["\u05DE\u05D5\u05E6\u05E8", "\u05D1\u05DE\u05D2\u05D3\u05DC \u05D4\u05E2\u05DE\u05E7", "\u05D1\u05D2\u05D3\u05D9\u05E9", "\u05DC\u05D4\u05D1\u05D9\u05D0"])}${gadish.slice(0, 25).map((x) => row([`<b>${prodLink(siteUrl, x.n || x.k, x.k)}</b><br><span style="color:#94a3b8;font-size:11px">${esc(x.k)}${x.perDay ? ` \xB7 \u05DE\u05E1\u05E4\u05D9\u05E7 \u05DC\u05DB-${x.coverDays} \u05D9\u05DE\u05D9\u05DD` : ""}</span>`, Math.round(x.main * 100) / 100, Math.round(x.gadish * 100) / 100, `<b>${Math.round(x.qty * 100) / 100}</b>`])).join("")}</table></td></tr>` : ""}
+  ${(m.lateShips || []).length ? `<tr><td style="padding:14px 18px;border-top:1px solid #e2e8f0"><h2 style="margin:0 0 4px;font-size:15px;color:#0f172a">\u05DE\u05E9\u05DC\u05D5\u05D7\u05D9\u05DD (\u05D0\u05D5\u05D5\u05D9\u05E8\u05D9 / \u05E9\u05DC\u05D9\u05D7\u05D5\u05D9\u05D5\u05EA) \u05E9\u05E2\u05D1\u05E8 \u05DE\u05D5\u05E2\u05D3 \u05D4\u05D4\u05D2\u05E2\u05D4 \u05E9\u05DC\u05D4\u05DD (${m.lateShips.length})</h2>
+    <p style="margin:0 0 8px;font-size:12px;color:#64748b">\u05DC\u05D0 \u05E1\u05D5\u05DE\u05E0\u05D5 \u05D1\u05D0\u05EA\u05E8 \u05DB"\u05D4\u05D2\u05D9\u05E2". \u05D0\u05DD \u05D4\u05D2\u05D9\u05E2\u05D5 \u2014 \u05DE\u05E1\u05DE\u05E0\u05D9\u05DD \u05D1\u05D0\u05EA\u05E8; \u05D0\u05DD \u05DC\u05D0 \u2014 \u05DE\u05E2\u05D3\u05DB\u05E0\u05D9\u05DD \u05EA\u05D0\u05E8\u05D9\u05DA \u05D7\u05D3\u05E9.</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${head(["\u05E1\u05E4\u05E7", "\u05D7\u05D1\u05E8\u05D4 / \u05DE\u05E1\u05E4\u05E8 \u05DE\u05E2\u05E7\u05D1", "\u05E9\u05DC\u05D1", "\u05D4\u05D9\u05D4 \u05D0\u05DE\u05D5\u05E8 \u05DC\u05D4\u05D2\u05D9\u05E2"])}${m.lateShips.slice(0, 20).map((x) => row([`<b>${esc(x.sup || "\u2014")}</b>`, `${esc(x.carrier || "")}<br><span style="font-family:monospace;font-size:12px">${esc(x.track || "")}</span>`, esc(x.status || ""), `<b style="color:#C8322B">${esc(isoToDisplay(x.arr || ""))}</b><br><span style="font-size:11px;color:#64748b">\u05DC\u05E4\u05E0\u05D9 ${x.days} \u05D9\u05DE\u05D9\u05DD</span>`])).join("")}</table></td></tr>` : ""}
   ${ships.length ? `<tr><td style="padding:14px 18px;border-top:1px solid #e2e8f0"><h2 style="margin:0 0 8px;font-size:15px;color:#0f172a">\u05DE\u05E9\u05DC\u05D5\u05D7\u05D9\u05DD \u05E9\u05E0\u05D3\u05D7\u05D5 (${ships.length})</h2>
     <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${head(["\u05DE\u05DB\u05D5\u05DC\u05D4", "\u05E1\u05E4\u05E7", "\u05D4\u05D9\u05D4", "\u05E2\u05DB\u05E9\u05D9\u05D5", "\u05D3\u05D7\u05D9\u05D9\u05D4"])}${shipRows.join("")}</table></td></tr>` : ""}
   <tr><td style="padding:12px 18px;border-top:1px solid #e2e8f0"><a href="${esc(siteUrl)}" style="color:#1F5FBF;font-size:13px">\u05E4\u05EA\u05D7 \u05D1\u05D0\u05EA\u05E8 \u2190</a>

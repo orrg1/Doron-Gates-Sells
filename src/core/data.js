@@ -644,6 +644,8 @@ export const mergeShipmentFile = (prevList = [], parsed = [], today = new Date()
 export const SHIP_TRUCK_TYPES = ['מכולנוע', 'רגילה'];
 export const shipmentStage = (s, todayIso) => {
   if (s.received) return { idx:3, label:'התקבל', sub:'received' };
+  // a shipment entered by hand (air / courier): its stage is what the person last set
+  if (s.src === 'manual') { const st = MANUAL_SHIP_STEPS.find(x => x.id === s.mstatus) || MANUAL_SHIP_STEPS[0]; return { idx: st.idx, label: st.label, sub: `m-${st.id}` }; }
   const d = s.delivery || {};
   if (d.booked) return { idx:2, label:'הובלה תואמה', sub:'booked' };
   if (d.avail) return { idx:2, label:'זמין לאיסוף', sub:'avail' };
@@ -652,6 +654,49 @@ export const shipmentStage = (s, todayIso) => {
   if (!s.arr || s.arr > todayIso) return { idx:1, label:'בדרך', sub:'sea' };
   return { idx:2, label:'בנמל', sub:'port' };
 };
+// ── Shipments entered by hand (air freight / UPS / FedEx / DHL — not in the forwarder's daily file) ──
+// Kept in app state 'procShipManual' = [{ id, sup, kind, carrier, track, from, dep, arr, pcs, kg, note, status,
+// change, created, by, history: [{ at, by, what }] }]. "Received" uses the same marks as every shipment
+// (procShipReceived), and so do the PO links (procShipPoLinks).
+export const MANUAL_SHIP_STEPS = [
+  { id: 'waiting', label: 'ממתין לאיסוף אצל הספק', idx: 0 },
+  { id: 'transit', label: 'בדרך', idx: 1 },
+  { id: 'landed', label: 'נחת בארץ', idx: 2 },
+  { id: 'customs', label: 'בשחרור מכס', idx: 2 },
+  { id: 'ready', label: 'זמין לאיסוף / בהובלה', idx: 2 },
+];
+export const SHIP_CARRIERS_MANUAL = {
+  ups: { label: 'UPS', url: (n) => `https://www.ups.com/track?loc=he_IL&tracknum=${encodeURIComponent(n)}` },
+  fedex: { label: 'FedEx', url: (n) => `https://www.fedex.com/fedextrack/?trknbr=${encodeURIComponent(n)}` },
+  dhl: { label: 'DHL', url: (n) => `https://www.dhl.com/il-he/home/tracking/tracking-express.html?submit=1&tracking-id=${encodeURIComponent(n)}` },
+  air: { label: 'מטען אווירי', url: (n) => { const d = String(n).replace(/\D/g, ''); return `https://www.track-trace.com/aircargo#${d.length === 11 ? `${d.slice(0, 3)}-${d.slice(3)}` : d}`; } },
+  other: { label: 'אחר', url: null },
+};
+// which company a tracking number belongs to, from its shape (the person can change it)
+export const guessCarrier = (num) => {
+  const t = String(num || '').trim().toUpperCase().replace(/\s/g, '');
+  if (!t) return '';
+  if (/^1Z[0-9A-Z]{16}$/.test(t)) return 'ups';
+  const d = t.replace(/-/g, '');
+  if (/^\d{3}-?\d{8}$/.test(t)) return 'air';
+  if (/^\d{10}$/.test(d)) return 'dhl';
+  if (/^(\d{12}|\d{15}|\d{20}|\d{22})$/.test(d)) return 'fedex';
+  if (/^[A-Z]{2}\d{9}[A-Z]{2}$/.test(t)) return 'other';
+  return '';
+};
+export const manualTrackUrl = (m) => { const c = SHIP_CARRIERS_MANUAL[m.carrier]; return c?.url && m.track ? c.url(m.track) : null; };
+// as rows like the forwarder's, so every list, link and alert treats them the same
+export const manualToShipments = (list = [], today = new Date().toISOString().slice(0, 10)) => (Array.isArray(list) ? list : []).filter(m => m && m.id && !m.deleted).map(m => ({
+  id: m.id, src: 'manual', sup: m.sup || '', from: m.from || '', to: 'ישראל', dep: m.dep || '', arr: m.arr || '',
+  mode: m.carrier === 'air' ? 'מטען אווירי' : [SHIP_CARRIERS_MANUAL[m.carrier]?.label || '', m.kind === 'sea' ? 'ימי' : m.kind === 'courier' ? 'שליחויות' : 'אווירי'].filter(Boolean).join(' · '),
+  transport: m.kind === 'sea' ? 'Sea' : 'Air', cont: m.track || '', file: '', ref: m.note || '', qty: m.pcs || null, pkg: m.pcs ? 'חבילות' : '', kg: m.kg || null,
+  event: (MANUAL_SHIP_STEPS.find(x => x.id === m.status) || MANUAL_SHIP_STEPS[0]).label, change: m.change || null,
+  firstSeen: m.created || today, lastSeen: today, mstatus: m.status || 'waiting', carrier: m.carrier || '', track: m.track || '', kind: m.kind || 'air',
+  history: m.history || [], by: m.by || '', updated: m.updated || m.created || '',
+}));
+// a hand-entered shipment whose expected arrival passed and that is not marked received
+export const manualLate = (s, todayIso) => s.src === 'manual' && !s.received && !!s.arr && s.arr < todayIso;
+
 // Merge the person's marks (received / delivery) into the forwarder's rows.
 export const withShipMarks = (shipments = [], received = {}, delivery = {}) => shipments.map(s => {
   const r = received[s.id], d = delivery[s.id];

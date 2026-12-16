@@ -438,7 +438,7 @@ const SITE_URL = 'https://orrg1.github.io/Doron-Gates-Sells/';
 async function digestData() {
   const app = await readState(['procurementStock', 'procurementSupplier', 'procurementCost', 'procurementCurrency', 'exchangeRates', 'openOrders', 'procShipSupplierMap',
     'procOutlierDecisions', 'procurementLeadTime', 'procLeadAddTransit', 'excludeCurrentMonth', 'procSkipStockoutMonths', 'procurementMinStock', 'procurementCostHistory',
-    'procurementMOQ', 'procurementNames', 'prioritySyncAt', 'procAvgWindow', 'procMonthsToStock', 'procDefaultLeadTime', 'procOrderBlock', 'procShipPoLinks', 'procShipReceived', 'procShipDelivery', 'procShipExtraSups', 'procAlertSnooze', 'procOwnMadeAlertDays', 'procPackSize', 'whGadish', 'whGadishDays']);
+    'procurementMOQ', 'procurementNames', 'prioritySyncAt', 'procAvgWindow', 'procMonthsToStock', 'procDefaultLeadTime', 'procOrderBlock', 'procShipPoLinks', 'procShipReceived', 'procShipDelivery', 'procShipExtraSups', 'procAlertSnooze', 'procOwnMadeAlertDays', 'procPackSize', 'whGadish', 'whGadishDays', 'procShipManual']);
   const sets: Record<string, unknown> = {};
   for (const k of ['procSalesLines', 'procPurchaseLines', 'procShipments', 'stockHistory', 'procPoMeta', 'procItemsExtra', 'dashboardSalesData']) sets[k] = await readDataset(k);
   // The email looks back at most ~2 years (12-month averages, a year-ago week, the trend year) — older invoice
@@ -539,10 +539,11 @@ async function sendMorning(by: string, force = false) {
   // second warehouse: what to bring from גדיש (also kept for people who see only the warehouses screen)
   const gadish: any[] = d.gadishBring || [];
   await writeState({ whGadishBring: { at: new Date().toISOString(), items: gadish } });
-  if (m.current.length || m.resolved.length || gadish.length) {
+  const late: any[] = m.lateShips || [];
+  if (m.current.length || m.resolved.length || gadish.length || late.length) {
     const newCount = m.current.filter((x: any) => x.isNew).length;
-    const parts = [m.buy.length ? `${m.buy.length} מוצרים להזמין מ-${m.bySupplier.length} ספקים` : '', m.make.length ? `${m.make.length} לייצור` : '', gadish.length ? `${gadish.length} להביא מגדיש` : ''].filter(Boolean);
-    const subject = m.current.length || gadish.length
+    const parts = [m.buy.length ? `${m.buy.length} מוצרים להזמין מ-${m.bySupplier.length} ספקים` : '', m.make.length ? `${m.make.length} לייצור` : '', gadish.length ? `${gadish.length} להביא מגדיש` : '', late.length ? `${late.length} משלוחים שעבר מועדם` : ''].filter(Boolean);
+    const subject = m.current.length || gadish.length || late.length
       ? `תזכורת בוקר: ${parts.join(' · ')}${newCount ? ` (${newCount} חדשים)` : ''}`
       : `תזכורת בוקר: כל המוצרים טופלו (${m.resolved.length})`;
     sent = await sendMail(subject, renderMorningHtml(m, [], { siteUrl: SITE_URL, gadish }));
