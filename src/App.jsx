@@ -12,6 +12,8 @@ import { loadClothing, dueCount as clothingDueCount } from './clothingModel.js';
 import * as XLSXLib from 'xlsx';
 import { supabase, flushAll, queueDataset, subscribeStatus } from './cloud.js';
 import YearCountPage from './YearCountPage.jsx';
+import DebtsPage from './DebtsPage.jsx';
+import { debtAging } from './core/debts.js';
 import { fetchItemPrices, fetchCustomersByPriceList } from './itemPrices.js';
 import { orderPayments, termsFor, parsePayTerms, supplierReliabilityOf, forecastAccuracy, OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
 import { applyCardNames, applyCustomerNames, WALKIN_NAME, activeWatchOff, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups, MANUAL_SHIP_STEPS, SHIP_CARRIERS_MANUAL, guessCarrier, manualTrackUrl, manualToShipments, manualLate } from './core/data.js';
@@ -528,7 +530,7 @@ const StockCountPage = ({ isDarkMode }) => {
 };
 
 // ─── CUSTOMERS PAGE ─────────────────────────────────────
-const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, monthlyData, productData, isDarkMode, fileNames, excludeCurrentMonth, priorityRange = null, fileCounts = {}, customerCards = {}, onSyncPriority = null, lastSyncAt = null, stoppedPairs = [], duePairs = [], watchOff = {}, offSet = new Set(), onToggleWatch = null }) => {
+const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, monthlyData, productData, isDarkMode, fileNames, excludeCurrentMonth, priorityRange = null, fileCounts = {}, customerCards = {}, debtsById = {}, onOpenDebts = null, onSyncPriority = null, lastSyncAt = null, stoppedPairs = [], duePairs = [], watchOff = {}, offSet = new Set(), onToggleWatch = null }) => {
   const [search, setSearch] = useState('');
   const [cityFilter, setCityFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState(''); // '' | active | new | churned | off | walkin
@@ -751,7 +753,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
       const decliningStreak = !walkin && !off && last3Cal.length===3
         && last3Cal.every((m,i)=> i===0 || (c.monthly[m]||0) < (c.monthly[last3Cal[i-1]]||0))
         && (c.monthly[last3Cal[2]]||0) > 0;
-      return { ...c, months, totalRevenue, avgMonthly, firstMonth, lastActiveMonth, trend, status, decliningStreak, buyMonths, offMark: off ? watchOff[String(c.customerId)] : null };
+      return { ...c, recentBuy: months.slice(-1)[0] && effectiveMonths.slice(-2).concat(months.slice(-1)).some(m => (c.monthly[m]||0) > 0 && (effectiveMonths.slice(-2).includes(m) || effectiveMonths.indexOf(m) === -1)), months, totalRevenue, avgMonthly, firstMonth, lastActiveMonth, trend, status, decliningStreak, buyMonths, offMark: off ? watchOff[String(c.customerId)] : null };
     });
     // Customer card from Priority (city, agent, payment terms, customer since) — by number, else by name.
     const byName = {}; Object.values(customerCards).forEach(k => { if (k?.name) byName[k.name] = k; });
@@ -1372,6 +1374,11 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
                           </td>}
                           <td className={`px-4 py-3 font-medium ${isDarkMode?'text-slate-100':'text-slate-800'}`}>
                             {c.name}
+                            {(() => { const dbt = c.customerId ? debtsById[String(c.customerId)] : null; if (!dbt || dbt.maxLate <= 30) return null;
+                              const buying = !!c.recentBuy;
+                              return <button type="button" onClick={e=>{ e.stopPropagation(); onOpenDebts?.(); }} title="חוב שעבר את מועד התשלום (מפריוריטי) — פתח את חובות הלקוחות"
+                                className={`mr-2 inline-block align-middle text-[10px] font-bold px-1.5 py-0.5 rounded ${buying ? 'bg-red-600 text-white' : (isDarkMode?'bg-red-500/15 text-red-300':'bg-red-50 text-red-700')}`}>
+                                חוב באיחור {formatShort(dbt.overdue)} · {dbt.maxLate} ימים{buying ? ' · עדיין קונה' : ''}</button>; })()}
                             {(c.agent || c.pay) && <p className={`text-[11px] font-normal ${isDarkMode?'text-slate-500':'text-slate-400'}`}>{[c.agent && `סוכן: ${c.agent}`, c.pay && `תשלום: ${c.pay}`].filter(Boolean).join(' · ')}</p>}
                           </td>
                           {hasCards && <td className="px-4 py-3 text-xs">{c.city || '—'}</td>}
@@ -8012,6 +8019,9 @@ const App = ({ access = { full: true, areas: [] } }) => {
   const prioritySync = usePrioritySync({ enabled: full, onDone: setLastSyncAt });
   const requestPrioritySync = () => { setSyncCenterOpen(true); setIsMobileMenuOpen(false); };
   useEffect(() => { idbGet('priorityCustomers').then(v => { if (v && typeof v === 'object') setPriorityCustomers(v); }).catch(() => {}); }, []);
+  // customer debts (dataset custDebts, from the server) → a badge on the customers screen
+  const [debtsById, setDebtsById] = useState({});
+  useEffect(() => { idbGet('custDebts').then(v => { if (!v) return; const a = debtAging(v); setDebtsById(Object.fromEntries(a.customers.filter(c => c.overdue > 0).map(c => [c.id, { overdue: c.overdue, maxLate: c.maxLate, bal: c.bal }]))); }).catch(() => {}); }, []);
   // Customer data — two independent, optional files (see parseCustomerMonthlyFile/
   // parseCustomerProductFile): one gives the time dimension, the other the product mix.
   const [customerMonthlyData, setCustomerMonthlyData] = useState([]);
@@ -9261,6 +9271,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
     { id:'yearcount', label:'ספירה שנתית', icon:ClipboardCheck, color:'text-emerald-500' },
     { id:'warehouses', label:'מחסנים', icon:Warehouse, color:'text-amber-400' },
     { id:'clothing', label:'ביגוד עובדים', icon:Shirt, color:'text-teal-400' },
+    { id:'debts', label:'חובות לקוחות', icon:Wallet, color:'text-emerald-400' },
     { id:'summary', label:'רווח והפסד', icon:BarChart3, color:'text-violet-400' },
   ].filter(n => full || allowedTabs.includes(n.id));
 
@@ -9533,6 +9544,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
               productData={customerProductEff}
               priorityRange={salesLinesRange}
               customerCards={priorityCustomers}
+              debtsById={debtsById} onOpenDebts={()=>setActiveTab('debts')}
               stoppedPairs={stoppedPairs}
               duePairs={duePairs}
               watchOff={custWatchOff} offSet={custOffSet} onToggleWatch={toggleCustWatch}
@@ -9555,6 +9567,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
           {/* Summary */}
           {activeTab==='stockcount' && <StockCountPage isDarkMode={isDarkMode}/>}
           {activeTab==='yearcount' && <YearCountPage isDarkMode={isDarkMode} full={full} idbGet={idbGet}/>}
+          {activeTab==='debts' && full && <DebtsPage isDarkMode={isDarkMode} idbGet={idbGet}/>}
           {activeTab==='clothing' && <ClothingPage isDarkMode={isDarkMode}/>}
           {activeTab==='warehouses' && <GadishPage isDarkMode={isDarkMode} full={full} salesAvgDaily={gadishAvgDaily} costOf={full ? gadishCostOf : null} onOpenCard={full ? openProductCard : null}/>}
 

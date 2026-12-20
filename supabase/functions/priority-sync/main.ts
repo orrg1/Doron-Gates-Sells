@@ -12,6 +12,7 @@
 //   • the website (signed-in, allowed user, the sync center): { action:'start', parts:{…}, label, force? } and { action:'tick' }
 //     parts = { stock, items, customers, newCustomers:days, poOpen, sales:days|'full', purch:days|'full', cancelled } (core SYNC_PARTS);
 //     { action:'rates' } — refresh the Bank of Israel exchange rates now (also done every night).
+//     { action:'debts', full? } — customer debts now (balances + open invoices of customers whose balance moved; also every night).
 //     { action:'bom' } — read kits' bill of materials + supplier terms / minimum quantities now (also every weekly sync).
 //     { action:'forecast-snapshot' } — save this month's forecast now (also done by the morning run, once a month).
 //     { action:'count-docs' } / { action:'count-doc', docno } — the year-end count reads Priority's count documents (read only).
@@ -35,7 +36,7 @@
 // shown in the sync center); a "limit exceeded" answer stops the job at once (no retries) and pauses the
 // syncs until the 1st; a failed / missing sync, and 80% of the quota, are emailed once.
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
-import { SYNC_FORMS, syncMonthsOf, describeFromMetadata, planParts, partOfStep, NIGHTLY_PARTS, WEEKLY_PARTS, MONTHLY_PARTS, runStep, finalizeSync, MissingFieldError, OVERLAP_DAYS, buildDigest, renderDigestHtml, pickAlerts, renderAlertsHtml, pickMorningAlerts, renderMorningHtml, parseShipments, mergeShipmentFile } from './core.js'; // the same commit as this file (index.ts pins it)
+import { SYNC_FORMS, syncMonthsOf, describeFromMetadata, planParts, partOfStep, NIGHTLY_PARTS, WEEKLY_PARTS, MONTHLY_PARTS, runStep, finalizeSync, MissingFieldError, OVERLAP_DAYS, buildDigest, renderDigestHtml, pickAlerts, renderAlertsHtml, pickMorningAlerts, renderMorningHtml, parseShipments, mergeShipmentFile, debtChanges } from './core.js'; // the same commit as this file (index.ts pins it)
 
 const ROOT = (Deno.env.get('PRIORITY_ROOT') || 'https://p.priority-connect.online/odata/Priority/tabA974E.ini/gate').replace(/\/+$/, '');
 const PAT = Deno.env.get('PRIORITY_PAT') || '';
@@ -442,9 +443,9 @@ const SITE_URL = 'https://orrg1.github.io/Doron-Gates-Sells/';
 async function digestData() {
   const app = await readState(['procurementStock', 'procurementSupplier', 'procurementCost', 'procurementCurrency', 'exchangeRates', 'openOrders', 'procShipSupplierMap',
     'procOutlierDecisions', 'procurementLeadTime', 'procLeadAddTransit', 'excludeCurrentMonth', 'procSkipStockoutMonths', 'procurementMinStock', 'procurementCostHistory',
-    'procurementMOQ', 'procurementNames', 'prioritySyncAt', 'procAvgWindow', 'procMonthsToStock', 'procDefaultLeadTime', 'procOrderBlock', 'procShipPoLinks', 'procShipReceived', 'procShipDelivery', 'procShipExtraSups', 'procAlertSnooze', 'procOwnMadeAlertDays', 'procPackSize', 'whGadish', 'whGadishDays', 'procShipManual', 'procPoExclude', 'procBom', 'procSupInfo', 'procPayTerms']);
+    'procurementMOQ', 'procurementNames', 'prioritySyncAt', 'procAvgWindow', 'procMonthsToStock', 'procDefaultLeadTime', 'procOrderBlock', 'procShipPoLinks', 'procShipReceived', 'procShipDelivery', 'procShipExtraSups', 'procAlertSnooze', 'procOwnMadeAlertDays', 'procPackSize', 'whGadish', 'whGadishDays', 'procShipManual', 'procPoExclude', 'procBom', 'procSupInfo', 'procPayTerms', 'custCreditLimits']);
   const sets: Record<string, unknown> = {};
-  for (const k of ['procSalesLines', 'procPurchaseLines', 'procShipments', 'stockHistory', 'procPoMeta', 'procItemsExtra', 'dashboardSalesData']) sets[k] = await readDataset(k);
+  for (const k of ['procSalesLines', 'procPurchaseLines', 'procShipments', 'stockHistory', 'procPoMeta', 'procItemsExtra', 'dashboardSalesData', 'custDebts']) sets[k] = await readDataset(k);
   // The email looks back at most ~2 years (12-month averages, a year-ago week, the trend year) — older invoice
   // lines only cost CPU here (the server has a hard CPU budget per run).
   const cut = new Date(Date.now() - 800 * 86400000).toISOString().slice(0, 10);
@@ -500,6 +501,49 @@ async function pullBomAndSuppliers(source = 'weekly') {
     await writeState({ procBom: { at, kits }, procSupInfo: { at, bySup, moq, supPart } });
     return { kits: Object.keys(kits).length, suppliers: Object.keys(bySup).length, moq: Object.keys(moq).length, supParts: Object.values(supPart).reduce((n, m) => n + Object.keys(m).length, 0), rows: ctr.rows };
   } finally { await addUsage(source, 'bom', ctr.rows, ctr.calls).catch(() => {}); }
+}
+
+// ── customer debts (read only): Priority's "אובליגו לקוחות" (OBLIGO) ──
+// Every night only the balances are read (one row per customer that owes something); the open invoices are read
+// again only for customers whose balance moved. A customer who is gone from the list paid up — dropped, no read.
+// The weekly sync (and "full") reads everything, to catch anything missed.
+const DEBT_ITEMS = 'OBLIGO_FNCITEMS_SUBFORM($select=IVNUM,BALDATE,FNCDATE,SUM1,DETAILS)';
+const debtItemsOf = (x: any) => (x.OBLIGO_FNCITEMS_SUBFORM || []).map((it: any) => ({ iv: it.IVNUM || '', d: String(it.BALDATE || '').slice(0, 10), due: String(it.FNCDATE || '').slice(0, 10), s: Number(it.SUM1) || 0, t: it.DETAILS || '' }));
+async function pullDebts({ full = false, source = 'nightly' }: { full?: boolean; source?: string } = {}) {
+  const ctr = { rows: 0, calls: 0 };
+  try {
+    const prev = (await readDataset('custDebts')) || null;
+    const prevCust: Record<string, any> = prev?.customers || {};
+    const doFull = full || !prev;
+    const customers: Record<string, any> = {};
+    let read = 0;
+    if (doFull) {
+      const rows = await query('OBLIGO', { select: 'CUSTNAME,CUSTDES,ACC_DEBIT', filter: 'ACC_DEBIT ne 0', expand: DEBT_ITEMS }, ctr);
+      for (const x of rows) customers[String(x.CUSTNAME).trim()] = { n: x.CUSTDES || '', bal: Number(x.ACC_DEBIT) || 0, items: debtItemsOf(x) };
+      read = rows.length;
+    } else {
+      const sum = await query('OBLIGO', { select: 'CUSTNAME,CUSTDES,ACC_DEBIT', filter: 'ACC_DEBIT ne 0' }, ctr);
+      const summary = sum.map((x: any) => ({ id: String(x.CUSTNAME).trim(), n: x.CUSTDES || '', bal: Number(x.ACC_DEBIT) || 0 }));
+      const { changed } = debtChanges(prevCust, summary);
+      const fresh: Record<string, any[]> = {};
+      for (let i = 0; i < changed.length; i += 15) {
+        const ids = changed.slice(i, i + 15);
+        const filter = ids.map(id => `CUSTNAME eq '${id.replace(/'/g, "''")}'`).join(' or ');
+        const rows = await query('OBLIGO', { select: 'CUSTNAME', filter, expand: DEBT_ITEMS }, ctr);
+        for (const x of rows) fresh[String(x.CUSTNAME).trim()] = debtItemsOf(x);
+      }
+      for (const c of summary) customers[c.id] = { n: c.n, bal: c.bal, items: fresh[c.id] ?? prevCust[c.id]?.items ?? [] };
+      read = changed.length;
+    }
+    const at = new Date().toISOString();
+    const out = { at, fullAt: doFull ? at : (prev?.fullAt || null), customers };
+    await writeDataset('custDebts', out);
+    // a daily total, for the trend on the debts page
+    const hist = ((await readState(['custDebtsHistory'])).custDebtsHistory || []).filter((h: any) => h.d !== israelDay());
+    const total = Object.values(customers).reduce((a: number, c: any) => a + (Number(c.bal) || 0), 0);
+    await writeState({ custDebtsHistory: [...hist, { d: israelDay(), total: Math.round(total), n: Object.keys(customers).length }].slice(-400) });
+    return { full: doFull, customers: Object.keys(customers).length, refreshed: read, rows: ctr.rows };
+  } finally { await addUsage(source, 'debts', ctr.rows, ctr.calls).catch(() => {}); }
 }
 
 // ── forecast accuracy: once a month, what the plan expects each product to sell this month ──
@@ -702,11 +746,16 @@ Deno.serve(async (req) => {
       const dom = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', day: 'numeric' }).format(new Date()));
       const monthly = weekly && dom <= 7;
       if (weekly) { try { await pullBomAndSuppliers('weekly'); } catch { /* best-effort; the last copy stays */ } }
+      try { await pullDebts({ full: weekly, source: weekly ? 'weekly' : 'nightly' }); } catch { /* best-effort; the last copy stays */ }
       const r = await createJob({ parts: monthly ? MONTHLY_PARTS : weekly ? WEEKLY_PARTS : NIGHTLY_PARTS, label: weekly ? WEEKLY_LABEL : 'סנכרון לילי', trigger: 'nightly', by: 'scheduler' });
       return json({ id: r.job.id, existing: r.existing, tick: await tick() });
     }
     if (action === 'tick') return json(await tick());
     if (action === 'rates') return json(await refreshRates());
+    if (action === 'debts') {
+      if (!body.force) { const q = await quotaInfo(); if (q.blocked) return json({ error: 'מכסת השורות בפריוריטי נגמרה החודש — הסנכרונים מושהים' }, 409); }
+      return json(await pullDebts({ full: !!body.full, source: caller === 'scheduler' ? 'nightly' : 'manual' }));
+    }
     if (action === 'bom') return json(await pullBomAndSuppliers(caller === 'scheduler' ? 'weekly' : 'manual'));
     if (action === 'forecast-snapshot') { const d: any = await digestData(); return json((await snapshotForecast(d)) || { skipped: 'already saved this month' }); }
     // the year-end count: Priority's count documents (ספירות מלאי, DOCUMENTS_C) — read only

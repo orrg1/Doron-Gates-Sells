@@ -2,3 +2,4 @@
 export * from './priorityPull.js';
 export { buildDigest, renderDigestHtml, pickAlerts, renderAlertsHtml, pickMorningAlerts, renderMorningHtml } from './digest.js';
 export { parseShipments, mergeShipmentFile } from './data.js';
+export { debtChanges } from './debts.js';

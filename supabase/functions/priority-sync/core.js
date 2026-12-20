@@ -1719,6 +1719,79 @@ var gadishBringList = ({ gadish = {}, stock = {}, names = {}, avgDaily = {}, day
   }).filter(Boolean).sort((a, b) => a.coverDays - b.coverDays);
 };
 
+// src/core/debts.js
+var DEBT_BUCKETS = [
+  { id: "notDue", label: "\u05E2\u05D5\u05D3 \u05DC\u05D0 \u05D4\u05D2\u05D9\u05E2 \u05DE\u05D5\u05E2\u05D3", min: -Infinity, max: 0 },
+  { id: "d30", label: "1\u201330 \u05D9\u05DE\u05D9\u05DD", min: 1, max: 30 },
+  { id: "d60", label: "31\u201360", min: 31, max: 60 },
+  { id: "d90", label: "61\u201390", min: 61, max: 90 },
+  { id: "over90", label: "\u05DE\u05E2\u05DC 90", min: 91, max: Infinity }
+];
+var DAY = 864e5;
+var isoDay = (s) => s ? String(s).slice(0, 10) : "";
+var daysBetweenIso = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / DAY);
+var bucketOf = (late) => DEBT_BUCKETS.find((b) => late >= b.min && late <= b.max)?.id || "notDue";
+var debtAging = (data, { today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), limits = {} } = {}) => {
+  const customers = [];
+  const totals = { bal: 0, overdue: 0, items: 0, buckets: Object.fromEntries(DEBT_BUCKETS.map((b) => [b.id, 0])), overLimit: 0 };
+  const byDueMonth = {};
+  Object.entries(data?.customers || {}).forEach(([id, c]) => {
+    const buckets = Object.fromEntries(DEBT_BUCKETS.map((b) => [b.id, 0]));
+    let overdue = 0, maxLate = 0, oldestDue = "", weightedLate = 0;
+    const items = (c.items || []).map((it) => {
+      const due = isoDay(it.due) || isoDay(it.d);
+      const late = due ? daysBetweenIso(due, today) : 0;
+      return { ...it, due, d: isoDay(it.d), late };
+    }).sort((a, b) => (a.due || "").localeCompare(b.due || ""));
+    items.forEach((it) => {
+      const s = Number(it.s) || 0;
+      buckets[bucketOf(it.late)] += s;
+      if (it.late > 0 && s > 0) {
+        overdue += s;
+        weightedLate += s * it.late;
+        if (it.late > maxLate) maxLate = it.late;
+        if (!oldestDue || it.due < oldestDue) oldestDue = it.due;
+      }
+      if (s > 0) {
+        const m = it.late > 0 ? today.slice(0, 7) : (it.due || today).slice(0, 7);
+        byDueMonth[m] = (byDueMonth[m] || 0) + s;
+      }
+    });
+    const bal = Number(c.bal) || 0;
+    const limit = Number(limits[id]) || 0;
+    const row = {
+      id,
+      name: c.n || id,
+      bal,
+      overdue: Math.round(overdue),
+      buckets,
+      maxLate,
+      oldestDue,
+      avgLate: overdue > 0 ? Math.round(weightedLate / overdue) : 0,
+      items,
+      limit,
+      overLimit: limit > 0 && bal > limit ? Math.round(bal - limit) : 0
+    };
+    customers.push(row);
+    totals.bal += bal;
+    totals.overdue += overdue;
+    totals.items += items.length;
+    DEBT_BUCKETS.forEach((b) => {
+      totals.buckets[b.id] += buckets[b.id];
+    });
+    if (row.overLimit) totals.overLimit++;
+  });
+  customers.sort((a, b) => b.overdue - a.overdue || b.bal - a.bal);
+  const months = Object.keys(byDueMonth).sort().map((m) => ({ m, value: Math.round(byDueMonth[m]) }));
+  return { customers, totals: { ...totals, bal: Math.round(totals.bal), overdue: Math.round(totals.overdue) }, months, at: data?.at || null, fullAt: data?.fullAt || null };
+};
+var debtChanges = (prev = {}, summary = []) => {
+  const now = new Set(summary.map((x) => x.id));
+  const changed = summary.filter((x) => !prev[x.id] || Math.abs((Number(prev[x.id].bal) || 0) - (Number(x.bal) || 0)) >= 0.5).map((x) => x.id);
+  const gone = Object.keys(prev).filter((id) => !now.has(id));
+  return { changed, gone };
+};
+
 // src/core/procModel.js
 var OWN_MADE = "\u05D9\u05D9\u05E6\u05D5\u05E8 \u05E2\u05E6\u05DE\u05D9";
 var isOwnMadeFamily = (fam) => /ייצור\s*עצמי/.test(String(fam || ""));
@@ -2520,6 +2593,18 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
       ships: delayed.map((s) => ({ id: s.id, cont: s.cont, file: s.file || "", sup: s.sup, arr: s.arr, from: s.change?.from, delayDays: s.delayDays }))
     },
     lateShips,
+    // customer debts (Priority's obligo, pulled every night): aging by due date and the most overdue customers
+    debts: sets.custDebts ? (() => {
+      const a = debtAging(sets.custDebts, { today, limits: app.custCreditLimits || {} });
+      return {
+        at: a.at,
+        total: a.totals.bal,
+        overdue: a.totals.overdue,
+        buckets: a.totals.buckets,
+        overLimit: a.totals.overLimit,
+        top: a.customers.filter((c) => c.maxLate > 60 && c.overdue > 0).slice(0, 10).map((c) => ({ id: c.id, name: c.name, bal: Math.round(c.bal), overdue: c.overdue, maxLate: c.maxLate, oldestDue: c.oldestDue }))
+      };
+    })() : null,
     // open PO lines to look at: half a year old with no shipment, or an item that is inactive in Priority
     poIssues: {
       stale: ordersEnriched.filter((o) => o.stale && !o.excluded).map((o) => ({ po: o.poNumber, sup: o.supplier, k: o.productKey, name: o.productName, qty: o.orderedQty, days: o.ageDays })).sort((a, b) => b.days - a.days),
@@ -2630,6 +2715,7 @@ var renderDigestHtml = (d, { siteUrl }) => {
       <div style="font-size:12px;opacity:.75;margin-top:4px">${esc(isoToDisplay(d.today))}${d.syncAt ? ` \xB7 \u05E0\u05EA\u05D5\u05E0\u05D9 Priority \u05DE-${esc(new Date(d.syncAt).toLocaleString("he-IL", { timeZone: "Asia/Jerusalem", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }))}` : ""}</div></td></tr>
     ${sec("\u05DE\u05D4 \u05DC\u05D4\u05D6\u05DE\u05D9\u05DF \u05D4\u05E9\u05D1\u05D5\u05E2", p(`<b>${d.toOrderNow}</b> \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05DC\u05D4\u05D6\u05DE\u05D9\u05DF \u05E2\u05DB\u05E9\u05D9\u05D5 \xB7 \u05E9\u05D5\u05D5\u05D9 \u05DE\u05E9\u05D5\u05E2\u05E8 \u05E9\u05DC \u05DB\u05DC \u05D4\u05D4\u05DE\u05DC\u05E6\u05D5\u05EA <b>${ils(d.toOrderTotal)}</b>`) + p("<b>\u05DC\u05D4\u05D6\u05DE\u05D9\u05DF \u05DE\u05E1\u05E4\u05E7\u05D9\u05DD</b>") + table(["\u05E1\u05E4\u05E7", "\u05DE\u05D5\u05E6\u05E8\u05D9\u05DD", "\u05D3\u05D7\u05D5\u05E3", "\u05E9\u05D5\u05D5\u05D9 \u05DE\u05E9\u05D5\u05E2\u05E8", "\u05D6\u05DE\u05DF \u05D0\u05E1\u05E4\u05E7\u05D4"], d.toOrder.slice(0, 12).map((s) => [esc(s.name), s.n, s.now ? `<b style="color:#C8322B">${s.now}</b>` : "\u2014", s.value ? ils(s.value) : "\u2014", `${s.lead} \u05D7\u05F3`])) + ((d.toMakeList || []).length ? '<div style="height:12px"></div>' + p(`<b>\u05DC\u05D9\u05D9\u05E6\u05D5\u05E8</b> \u2014 ${d.toMake} \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD${d.toMakeNow ? ` (\u05DE\u05D4\u05DD <b style="color:#C8322B">${d.toMakeNow}</b> \u05D3\u05D7\u05D5\u05E4\u05D9\u05DD)` : ""}`) + table(["\u05DE\u05D5\u05E6\u05E8", "\u05DE\u05DC\u05D0\u05D9", "\u05DE\u05E1\u05E4\u05D9\u05E7 \u05DC", "\u05DC\u05D9\u05D9\u05E6\u05E8"], d.toMakeList.map((x) => [`${x.now ? '<b style="color:#C8322B">\u25CF</b> ' : ""}${prodLink(siteUrl, x.name, x.k || x.sku)}<br><span style="color:#94a3b8;font-size:11px">${esc(x.sku || "")}</span>`, x.stock ?? "\u2014", x.coverDays == null ? "\u2014" : `${x.coverDays} \u05D9\u05DE\u05D9\u05DD`, `<b>${(x.qty || 0).toLocaleString("en-US")}</b>`])) + (d.toMake > d.toMakeList.length ? p(`<span style="font-size:12px;color:#64748b">\u05D5\u05E2\u05D5\u05D3 ${d.toMake - d.toMakeList.length} \u2014 \u05D1\u05D0\u05EA\u05E8</span>`) : "") : ""), proc)}
     ${sec("\u05DE\u05D4 \u05D1\u05D3\u05E8\u05DA \u2014 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8 \u05D5\u05E0\u05D3\u05D7\u05D4", p(`\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05E8\u05DB\u05E9 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8: <b>${d.latePOLines}</b> \u05E9\u05D5\u05E8\u05D5\u05EA`) + table(["\u05E1\u05E4\u05E7", "\u05E9\u05D5\u05E8\u05D5\u05EA", "\u05D0\u05D9\u05D7\u05D5\u05E8 \u05DE\u05E8\u05D1\u05D9", "\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA"], d.latePOs.slice(0, 8).map((s) => [esc(s.name), s.lines, `${s.maxDays} \u05D9\u05DE\u05D9\u05DD${s.est ? " (\u05DE\u05E9\u05D5\u05E2\u05E8)" : ""}`, esc(s.pos.slice(0, 4).join(", "))])) + (d.delayed.length ? '<div style="height:10px"></div>' + table(["\u05DE\u05DB\u05D5\u05DC\u05D4 / \u05EA\u05D9\u05E7", "\u05E1\u05E4\u05E7", "\u05D4\u05D2\u05E2\u05D4", "\u05E0\u05D3\u05D7\u05D4"], d.delayed.map((s) => [contCell(s), esc(s.sup), esc(isoToDisplay(s.arr)), `${s.delayDays} \u05D9\u05DE\u05D9\u05DD (\u05D4\u05D9\u05D4 ${esc(isoToDisplay(s.from))})`])) : "") + ((d.lateShips || []).length ? '<div style="height:10px"></div>' + p(`<b>\u05DE\u05E9\u05DC\u05D5\u05D7\u05D9\u05DD \u05D9\u05D3\u05E0\u05D9\u05D9\u05DD (\u05D0\u05D5\u05D5\u05D9\u05E8\u05D9 / \u05E9\u05DC\u05D9\u05D7\u05D5\u05D9\u05D5\u05EA) \u05E9\u05E2\u05D1\u05E8 \u05DE\u05D5\u05E2\u05D3 \u05D4\u05D4\u05D2\u05E2\u05D4 \u05E9\u05DC\u05D4\u05DD \u05D5\u05DC\u05D0 \u05E1\u05D5\u05DE\u05E0\u05D5 \u05E9\u05D4\u05D2\u05D9\u05E2\u05D5:</b> ${d.lateShips.length}`) + table(["\u05E1\u05E4\u05E7", "\u05D7\u05D1\u05E8\u05D4 / \u05DE\u05E1\u05E4\u05E8 \u05DE\u05E2\u05E7\u05D1", "\u05E9\u05DC\u05D1", "\u05D4\u05D9\u05D4 \u05D0\u05DE\u05D5\u05E8 \u05DC\u05D4\u05D2\u05D9\u05E2"], d.lateShips.slice(0, 10).map((x) => [esc(x.sup || "\u2014"), `${esc(x.carrier || "")} <span style="font-family:monospace">${esc(x.track || "")}</span>`, esc(x.status || ""), `${esc(isoToDisplay(x.arr))} (\u05DC\u05E4\u05E0\u05D9 ${x.days} \u05D9\u05DE\u05D9\u05DD)`])) : "") + ((d.poIssues?.stale || []).length ? '<div style="height:10px"></div>' + p(`<b>\u05E9\u05D5\u05E8\u05D5\u05EA \u05E4\u05EA\u05D5\u05D7\u05D5\u05EA \u05D9\u05D5\u05EA\u05E8 \u05DE\u05D7\u05E6\u05D9 \u05E9\u05E0\u05D4 \u05D1\u05DC\u05D9 \u05DE\u05E9\u05DC\u05D5\u05D7 \u05D1\u05D3\u05E8\u05DA</b> \u2014 \u05E2\u05D3\u05D9\u05D9\u05DF \u05E0\u05E1\u05E4\u05E8\u05D5\u05EA \u05DB"\u05D1\u05D3\u05E8\u05DA"; \u05D0\u05DD \u05DC\u05D0 \u05D9\u05D2\u05D9\u05E2\u05D5, \u05DC\u05E1\u05DE\u05DF \u05D1\u05D0\u05EA\u05E8 "\u05DC\u05D0 \u05DC\u05E1\u05E4\u05D5\u05E8": ${d.poIssues.stale.length}`) + table(["\u05D4\u05D6\u05DE\u05E0\u05D4", "\u05E1\u05E4\u05E7", "\u05DE\u05D5\u05E6\u05E8", "\u05DB\u05DE\u05D5\u05EA", "\u05E4\u05EA\u05D5\u05D7\u05D4"], d.poIssues.stale.slice(0, 8).map((x) => [esc(x.po || ""), esc(x.sup || ""), esc(x.name || x.k), x.qty ?? "\u2014", `${x.days} \u05D9\u05DE\u05D9\u05DD`])) : "") + ((d.poIssues?.inactive || []).length ? '<div style="height:10px"></div>' + p(`<b style="color:#C8322B">\u05DE\u05D5\u05E6\u05E8 \u05DC\u05D0 \u05E4\u05E2\u05D9\u05DC \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9 \u05D1\u05D4\u05D6\u05DE\u05E0\u05D4 \u05E4\u05EA\u05D5\u05D7\u05D4:</b> ${d.poIssues.inactive.length}`) + table(["\u05D4\u05D6\u05DE\u05E0\u05D4", "\u05E1\u05E4\u05E7", "\u05DE\u05D5\u05E6\u05E8", "\u05DB\u05DE\u05D5\u05EA"], d.poIssues.inactive.slice(0, 8).map((x) => [esc(x.po || ""), esc(x.sup || ""), `${esc(x.name || "")}<br><span style="color:#94a3b8;font-size:11px">${esc(x.k || "")}</span>`, x.qty ?? "\u2014"])) : "") + ((d.postpone || []).length ? '<div style="height:10px"></div>' + p(`<b>\u05D0\u05E4\u05E9\u05E8 \u05DC\u05D3\u05D7\u05D5\u05EA</b> \u2014 \u05D4\u05DE\u05DC\u05D0\u05D9 \u05D5\u05D4\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05D4\u05E4\u05EA\u05D5\u05D7\u05D5\u05EA \u05DB\u05D1\u05E8 \u05DE\u05E2\u05DC \u05DE\u05D4 \u05E9\u05D4\u05EA\u05DB\u05E0\u05D5\u05DF \u05E6\u05E8\u05D9\u05DA: ${d.postpone.length} \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD, \u05E9\u05D5\u05D5\u05D9 ${ils(d.postpone.reduce((a, x) => a + (x.value || 0), 0))}`) + table(["\u05DE\u05D5\u05E6\u05E8", "\u05E1\u05E4\u05E7", "\u05D0\u05E4\u05E9\u05E8 \u05DC\u05D3\u05D7\u05D5\u05EA", "\u05E9\u05D5\u05D5\u05D9"], d.postpone.slice(0, 8).map((x) => [esc(x.name), esc(x.sup || "\u2014"), `${x.qty} \u05D9\u05D7\u05F3`, x.value ? ils(x.value) : "\u2014"])) : ""), proc)}
+    ${d.debts ? sec("\u05D7\u05D5\u05D1\u05D5\u05EA \u05DC\u05E7\u05D5\u05D7\u05D5\u05EA", p(`\u05E1\u05DA \u05D4\u05D7\u05D5\u05D1: <b>${ils(d.debts.total)}</b> \xB7 \u05DE\u05D6\u05D4 \u05E2\u05D1\u05E8 \u05DE\u05D5\u05E2\u05D3 \u05D4\u05EA\u05E9\u05DC\u05D5\u05DD: <b style="color:#C8322B">${ils(d.debts.overdue)}</b>${d.debts.overLimit ? ` \xB7 <b>${d.debts.overLimit}</b> \u05DC\u05E7\u05D5\u05D7\u05D5\u05EA \u05DE\u05E2\u05DC \u05EA\u05E7\u05E8\u05EA \u05D4\u05D0\u05E9\u05E8\u05D0\u05D9` : ""}`) + table(DEBT_BUCKETS.map((b) => b.label), [DEBT_BUCKETS.map((b) => ils(d.debts.buckets[b.id] || 0))]) + (d.debts.top.length ? '<div style="height:10px"></div>' + p("<b>\u05D1\u05D0\u05D9\u05D7\u05D5\u05E8 \u05E9\u05DC \u05D9\u05D5\u05EA\u05E8 \u05DE-60 \u05D9\u05D5\u05DD</b>") + table(["\u05DC\u05E7\u05D5\u05D7", "\u05D7\u05D5\u05D1", "\u05D1\u05D0\u05D9\u05D7\u05D5\u05E8", "\u05D4\u05D0\u05D9\u05D7\u05D5\u05E8 \u05D4\u05D2\u05D3\u05D5\u05DC"], d.debts.top.map((c) => [esc(c.name), ils(c.bal), `<b style="color:#C8322B">${ils(c.overdue)}</b>`, `${c.maxLate} \u05D9\u05DE\u05D9\u05DD`])) : ""), proc) : ""}
     ${sec("\u05D4\u05EA\u05D9\u05D9\u05E7\u05E8\u05D5\u05D9\u05D5\u05EA \u05D1\u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05E1\u05E4\u05E7 \u05D4\u05E9\u05D1\u05D5\u05E2", table(["\u05DE\u05D5\u05E6\u05E8", "\u05E1\u05E4\u05E7", "\u05E7\u05D5\u05D3\u05DD", "\u05E2\u05DB\u05E9\u05D9\u05D5", "\u05E9\u05D9\u05E0\u05D5\u05D9"], d.priceUps.map((x) => [prodLink(siteUrl, x.name, x.k || x.sku), esc(x.s), `${x.prevP} ${esc(x.cur)}`, `<b>${x.p} ${esc(x.cur)}</b>`, `<b style="color:#C8322B">${pctS(x.pct)}</b>`])), proc)}
     ${sec("\u05DE\u05DC\u05D0\u05D9 \u05E2\u05D5\u05D3\u05E3", p(`\u05DB\u05E1\u05E3 \u05E9\u05D9\u05D5\u05E9\u05D1 \u05D1\u05DE\u05DC\u05D0\u05D9 \u05E2\u05D5\u05D3\u05E3: <b>${ils(d.excessValue)}</b> \xB7 \u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05E4\u05EA\u05D5\u05D7\u05D5\u05EA \u05E2\u05DC \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05D1\u05E2\u05D5\u05D3\u05E3: <b>${d.excessPOCount}</b>`) + table(["\u05DE\u05D5\u05E6\u05E8", "\u05E1\u05E4\u05E7", "\u05D1\u05D4\u05D6\u05DE\u05E0\u05D4 \u05DE\u05D9\u05D5\u05EA\u05E8\u05EA", "\u05E9\u05D5\u05D5\u05D9"], d.excessPOs.map((x) => [prodLink(siteUrl, x.name, x.k || x.sku), esc(x.supplier || "\u2014"), `${x.poExcess} \u05D9\u05D7\u05F3`, x.value ? ils(x.value) : "\u2014"])), proc)}
     ${sec("\u05DE\u05DB\u05D9\u05E8\u05D5\u05EA", p(`7 \u05D4\u05D9\u05DE\u05D9\u05DD \u05D4\u05D0\u05D7\u05E8\u05D5\u05E0\u05D9\u05DD: <b>${ils(d.week.v)}</b>${d.week.lastYear ? ` \xB7 \u05D0\u05D5\u05EA\u05D5 \u05E9\u05D1\u05D5\u05E2 \u05D0\u05E9\u05EA\u05E7\u05D3 ${ils(d.week.lastYear)} (<b>${pctS((d.week.v / d.week.lastYear - 1) * 100)}</b>)` : ""}`) + ((d.productsUp || []).length ? '<div style="height:6px"></div>' + p("<b>\u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05D1\u05E2\u05DC\u05D9\u05D9\u05D4</b> \u2014 \u05E0\u05DE\u05DB\u05E8 \u05D1-30 \u05D4\u05D9\u05DE\u05D9\u05DD \u05D4\u05D0\u05D7\u05E8\u05D5\u05E0\u05D9\u05DD \u05DE\u05D5\u05DC \u05D4\u05DE\u05DE\u05D5\u05E6\u05E2 \u05D4\u05D7\u05D5\u05D3\u05E9\u05D9 \u05D4\u05E8\u05D2\u05D9\u05DC \u05E9\u05DC\u05D5 \u05D1\u05E9\u05E0\u05D4 \u05E9\u05DC\u05E4\u05E0\u05D9 (\u05DE\u05D0\u05D6 \u05E9\u05D4\u05D2\u05D9\u05E2 \u05DC\u05DE\u05DC\u05D0\u05D9, \u05D1\u05DC\u05D9 \u05D9\u05DE\u05D9\u05DD \u05E9\u05D4\u05D9\u05D4 \u05D7\u05E1\u05E8)") + table(["\u05DE\u05D5\u05E6\u05E8", "30 \u05D9\u05D5\u05DD", "\u05DE\u05DE\u05D5\u05E6\u05E2 \u05E8\u05D2\u05D9\u05DC \u05DC\u05D7\u05D5\u05D3\u05E9", "\u05E9\u05D9\u05E0\u05D5\u05D9", "\u05DE\u05DC\u05D0\u05D9 \u05DE\u05E1\u05E4\u05D9\u05E7 \u05DC"], d.productsUp.map((x) => [`${prodLink(siteUrl, x.name, x.k || x.sku)}<br><span style="color:#94a3b8;font-size:11px">${esc(x.k)}${moveNote(x)}</span>`, x.q.toLocaleString("en-US"), x.isNew ? "\u05D7\u05D3\u05E9" : x.noPrev ? "\u05DC\u05D0 \u05E0\u05DE\u05DB\u05E8" : x.prevQ.toLocaleString("en-US"), x.pct != null ? `<b style="color:#2E8B57">${pctS(x.pct)}</b>` : "\u2014", x.coverWeeks == null ? "\u2014" : x.coverWeeks < 4 ? `<b style="color:#C8322B">${x.coverWeeks} \u05E9\u05D1\u05D5\u05E2\u05D5\u05EA</b>` : `${x.coverWeeks} \u05E9\u05D1\u05D5\u05E2\u05D5\u05EA`])) : "") + ((d.productsDown || []).length ? '<div style="height:10px"></div>' + p("<b>\u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05D1\u05D9\u05E8\u05D9\u05D3\u05D4</b> \u2014 \u05D0\u05D5\u05EA\u05D5 \u05D7\u05D9\u05E9\u05D5\u05D1; \u05DE\u05D5\u05E6\u05E8 \u05E9\u05D4\u05D9\u05D4 \u05D7\u05E1\u05E8 \u05D1\u05DE\u05DC\u05D0\u05D9 \u05DC\u05D0 \u05DE\u05D5\u05E4\u05D9\u05E2 \u05DB\u05D0\u05DF") + table(["\u05DE\u05D5\u05E6\u05E8", "30 \u05D9\u05D5\u05DD", "\u05DE\u05DE\u05D5\u05E6\u05E2 \u05E8\u05D2\u05D9\u05DC \u05DC\u05D7\u05D5\u05D3\u05E9", "\u05E9\u05D9\u05E0\u05D5\u05D9"], d.productsDown.map((x) => [`${prodLink(siteUrl, x.name, x.k || x.sku)}<br><span style="color:#94a3b8;font-size:11px">${esc(x.k)}${moveNote(x)}</span>`, x.q.toLocaleString("en-US"), x.prevQ.toLocaleString("en-US"), `<b style="color:#C8322B">${pctS(x.pct)}</b>`])) : "") + (d.returnSpikes.length ? '<div style="height:6px"></div>' + p("<b>\u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05E2\u05DD \u05D4\u05E8\u05D1\u05D4 \u05D4\u05D7\u05D6\u05E8\u05D5\u05EA \u05D1-30 \u05D4\u05D9\u05DE\u05D9\u05DD \u05D4\u05D0\u05D7\u05E8\u05D5\u05E0\u05D9\u05DD:</b>") + table(["\u05DE\u05D5\u05E6\u05E8", "\u05E0\u05DE\u05DB\u05E8\u05D5", "\u05D7\u05D6\u05E8\u05D5", "\u05D0\u05D7\u05D5\u05D6"], d.returnSpikes.map((x) => [esc(x.n), x.soldQ, x.retQ, `<b style="color:#C8322B">${x.rate.toFixed(0)}%</b>`])) : ""), proc)}
@@ -2767,6 +2853,7 @@ export {
   SYNC_PARTS,
   WEEKLY_PARTS,
   buildDigest,
+  debtChanges,
   describeFromMetadata,
   finalizeSync,
   isoDaysAgo,

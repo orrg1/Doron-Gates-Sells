@@ -4,6 +4,7 @@
 import { mergeLinesIntoMonthly, detectOutliers, saleLineId, supplierLeadTimes, matchShipSupplier, shipmentStage, daysBetween, stockTimelines, stockoutSummary,
   purchasePriceHistory, priceIncreases, priceCheck, linkShipmentsToPOs, returnsAnalysis, productStartDates, inactiveSkusOf, withShipMarks, withShipSups, applyCardNames, DAY_MS, isoToDisplay, manualToShipments, manualLate } from './data.js';
 import { gadishBringList } from './warehouse.js';
+import { debtAging, DEBT_BUCKETS } from './debts.js';
 import { computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './procModel.js';
 
 // Items that sell but whose stock + incoming is well beyond the plan's need.
@@ -240,6 +241,10 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
       ships: delayed.map(s => ({ id: s.id, cont: s.cont, file: s.file || '', sup: s.sup, arr: s.arr, from: s.change?.from, delayDays: s.delayDays })),
     },
     lateShips,
+    // customer debts (Priority's obligo, pulled every night): aging by due date and the most overdue customers
+    debts: sets.custDebts ? (() => { const a = debtAging(sets.custDebts, { today, limits: app.custCreditLimits || {} });
+      return { at: a.at, total: a.totals.bal, overdue: a.totals.overdue, buckets: a.totals.buckets, overLimit: a.totals.overLimit,
+        top: a.customers.filter(c => c.maxLate > 60 && c.overdue > 0).slice(0, 10).map(c => ({ id: c.id, name: c.name, bal: Math.round(c.bal), overdue: c.overdue, maxLate: c.maxLate, oldestDue: c.oldestDue })) }; })() : null,
     // open PO lines to look at: half a year old with no shipment, or an item that is inactive in Priority
     poIssues: {
       stale: ordersEnriched.filter(o => o.stale && !o.excluded).map(o => ({ po: o.poNumber, sup: o.supplier, k: o.productKey, name: o.productName, qty: o.orderedQty, days: o.ageDays })).sort((a, b) => b.days - a.days),
@@ -322,6 +327,10 @@ export const renderDigestHtml = (d, { siteUrl }) => {
         table(['הזמנה', 'ספק', 'מוצר', 'כמות'], d.poIssues.inactive.slice(0, 8).map(x => [esc(x.po || ''), esc(x.sup || ''), `${esc(x.name || '')}<br><span style="color:#94a3b8;font-size:11px">${esc(x.k || '')}</span>`, x.qty ?? '—'])) : '') +
       ((d.postpone || []).length ? '<div style="height:10px"></div>' + p(`<b>אפשר לדחות</b> — המלאי וההזמנות הפתוחות כבר מעל מה שהתכנון צריך: ${d.postpone.length} מוצרים, שווי ${ils(d.postpone.reduce((a, x) => a + (x.value || 0), 0))}`) +
         table(['מוצר', 'ספק', 'אפשר לדחות', 'שווי'], d.postpone.slice(0, 8).map(x => [esc(x.name), esc(x.sup || '—'), `${x.qty} יח׳`, x.value ? ils(x.value) : '—'])) : ''), proc)}
+    ${d.debts ? sec('חובות לקוחות', p(`סך החוב: <b>${ils(d.debts.total)}</b> · מזה עבר מועד התשלום: <b style="color:#C8322B">${ils(d.debts.overdue)}</b>${d.debts.overLimit ? ` · <b>${d.debts.overLimit}</b> לקוחות מעל תקרת האשראי` : ''}`) +
+      table(DEBT_BUCKETS.map(b => b.label), [DEBT_BUCKETS.map(b => ils(d.debts.buckets[b.id] || 0))]) +
+      (d.debts.top.length ? '<div style="height:10px"></div>' + p('<b>באיחור של יותר מ-60 יום</b>') +
+        table(['לקוח', 'חוב', 'באיחור', 'האיחור הגדול'], d.debts.top.map(c => [esc(c.name), ils(c.bal), `<b style="color:#C8322B">${ils(c.overdue)}</b>`, `${c.maxLate} ימים`])) : ''), proc) : ''}
     ${sec('התייקרויות בחשבוניות ספק השבוע', table(['מוצר', 'ספק', 'קודם', 'עכשיו', 'שינוי'], d.priceUps.map(x => [prodLink(siteUrl, x.name, x.k || x.sku), esc(x.s), `${x.prevP} ${esc(x.cur)}`, `<b>${x.p} ${esc(x.cur)}</b>`, `<b style="color:#C8322B">${pctS(x.pct)}</b>`])), proc)}
     ${sec('מלאי עודף', p(`כסף שיושב במלאי עודף: <b>${ils(d.excessValue)}</b> · הזמנות פתוחות על מוצרים בעודף: <b>${d.excessPOCount}</b>`) +
       table(['מוצר', 'ספק', 'בהזמנה מיותרת', 'שווי'], d.excessPOs.map(x => [prodLink(siteUrl, x.name, x.k || x.sku), esc(x.supplier || '—'), `${x.poExcess} יח׳`, x.value ? ils(x.value) : '—'])), proc)}
