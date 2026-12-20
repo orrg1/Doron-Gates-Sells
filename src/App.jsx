@@ -12,8 +12,10 @@ import { loadClothing, dueCount as clothingDueCount } from './clothingModel.js';
 import * as XLSXLib from 'xlsx';
 import { supabase, flushAll, queueDataset, subscribeStatus } from './cloud.js';
 import YearCountPage from './YearCountPage.jsx';
-import DebtsPage from './DebtsPage.jsx';
+const DebtsPage = React.lazy(() => import('./DebtsPage.jsx'));
+const CustomerCard = React.lazy(() => import('./CustomerCard.jsx'));
 import { debtAging } from './core/debts.js';
+import { buildTasks, TASK_KINDS } from './core/tasks.js';
 import { fetchItemPrices, fetchCustomersByPriceList } from './itemPrices.js';
 import { orderPayments, termsFor, parsePayTerms, supplierReliabilityOf, forecastAccuracy, OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
 import { applyCardNames, applyCustomerNames, WALKIN_NAME, activeWatchOff, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups, MANUAL_SHIP_STEPS, SHIP_CARRIERS_MANUAL, guessCarrier, manualTrackUrl, manualToShipments, manualLate } from './core/data.js';
@@ -530,7 +532,7 @@ const StockCountPage = ({ isDarkMode }) => {
 };
 
 // ─── CUSTOMERS PAGE ─────────────────────────────────────
-const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, monthlyData, productData, isDarkMode, fileNames, excludeCurrentMonth, priorityRange = null, fileCounts = {}, customerCards = {}, debtsById = {}, onOpenDebts = null, onSyncPriority = null, lastSyncAt = null, stoppedPairs = [], duePairs = [], watchOff = {}, offSet = new Set(), onToggleWatch = null }) => {
+const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, monthlyData, productData, isDarkMode, fileNames, excludeCurrentMonth, priorityRange = null, fileCounts = {}, customerCards = {}, debtsById = {}, onOpenDebts = null, onOpenCustomer = null, onSyncPriority = null, lastSyncAt = null, stoppedPairs = [], duePairs = [], watchOff = {}, offSet = new Set(), onToggleWatch = null }) => {
   const [search, setSearch] = useState('');
   const [cityFilter, setCityFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState(''); // '' | active | new | churned | off | walkin
@@ -1373,7 +1375,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
                               onChange={e=>setPicked(prev=>{ const n=new Set(prev); if (e.target.checked) n.add(String(c.customerId)); else n.delete(String(c.customerId)); return n; })}/>}
                           </td>}
                           <td className={`px-4 py-3 font-medium ${isDarkMode?'text-slate-100':'text-slate-800'}`}>
-                            {c.name}
+                            {onOpenCustomer && c.customerId && c.status!=='walkin' ? <button type="button" onClick={e=>{ e.stopPropagation(); onOpenCustomer(String(c.customerId)); }} className="hover:underline text-right" title="כרטיס לקוח">{c.name}</button> : c.name}
                             {(() => { const dbt = c.customerId ? debtsById[String(c.customerId)] : null; if (!dbt || dbt.maxLate <= 30) return null;
                               const buying = !!c.recentBuy;
                               return <button type="button" onClick={e=>{ e.stopPropagation(); onOpenDebts?.(); }} title="חוב שעבר את מועד התשלום (מפריוריטי) — פתח את חובות הלקוחות"
@@ -1478,9 +1480,9 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
 // Same numbers as the weekly email and the procurement page (buildDigest on the stored data).
 const OVERVIEW_APP_KEYS = ['procurementStock','procurementSupplier','procurementCost','procurementCurrency','exchangeRates','openOrders','procShipSupplierMap',
   'procOutlierDecisions','procurementLeadTime','procLeadAddTransit','excludeCurrentMonth','procSkipStockoutMonths','procurementMinStock','procurementCostHistory',
-  'procurementMOQ','procurementNames','prioritySyncAt','procAvgWindow','procMonthsToStock','procDefaultLeadTime','procOrderBlock','procShipPoLinks','procShipReceived','procShipDelivery','procShipExtraSups','procAlertSnooze','procOwnMadeAlertDays','procPackSize','procShipManual','procPoExclude','procPayTerms','procForecastLog','procBom','procSupInfo'];
+  'procurementMOQ','procurementNames','prioritySyncAt','procAvgWindow','procMonthsToStock','procDefaultLeadTime','procOrderBlock','procShipPoLinks','procShipReceived','procShipDelivery','procShipExtraSups','procAlertSnooze','procOwnMadeAlertDays','procPackSize','procShipManual','procPoExclude','procPayTerms','procForecastLog','procBom','procSupInfo','custCreditLimits','custDebtNotes','custPayLog','todayDone'];
 const readAppState = (keys) => { const o = {}; keys.forEach(k => { let v = null; try { v = localStorage.getItem(k); } catch { /* none */ } if (v == null) return; try { o[k] = JSON.parse(v); } catch { o[k] = v; } }); return o; };
-const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpenProc, salesLines = [], stoppedCount = 0, dueCount = 0 }) => {
+const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpenProc, onOpenCustomer = null, salesLines = [], stoppedCount = 0, dueCount = 0 }) => {
   const [sets, setSets] = useState(null);
   const [openMove, setOpenMove] = useState(null);
   const [marksAt, setMarksAt] = useState(0); // bumps after a shipment is marked here → the digest re-reads the marks
@@ -1492,7 +1494,7 @@ const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpen
     let off = false;
     (async () => {
       const out = {};
-      for (const k of ['procPurchaseLines','procShipments','stockHistory','procPoMeta','procItemsExtra','dashboardSalesData']) { try { out[k] = await idbGet(k); } catch { out[k] = null; } }
+      for (const k of ['procPurchaseLines','procShipments','stockHistory','procPoMeta','procItemsExtra','dashboardSalesData','custDebts']) { try { out[k] = await idbGet(k); } catch { out[k] = null; } }
       if (!off) setSets(out);
     })();
     return () => { off = true; };
@@ -1502,6 +1504,21 @@ const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpen
     if (!sets || !salesLines.length) return null;
     try { return buildDigest({ app: readAppState(OVERVIEW_APP_KEYS), sets: { ...sets, procSalesLines: salesLines } }); } catch (e) { console.error('overview', e); return null; }
   }, [sets, salesLines, marksAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  // excess stock for the customer card ("what to offer him") — kept on this device only
+  useEffect(() => { if (digest?.excessItems) { try { localStorage.setItem('procExcessSnapshot', JSON.stringify({ at: Date.now(), items: digest.excessItems })); } catch { /* best-effort */ } } }, [digest]);
+  // "היום שלי": the tasks from the whole system; done / put off is shared (app_state todayDone)
+  const [todayDone, setTodayDoneState] = useState(() => { try { return JSON.parse(localStorage.getItem('todayDone') || '{}') || {}; } catch { return {}; } });
+  const setTaskDone = (key, days) => setTodayDoneState(prev => {
+    const today = new Date().toISOString().slice(0, 10);
+    const next = Object.fromEntries(Object.entries(prev).filter(([, v]) => !v.until || v.until > today)); // drop expired
+    if (days === null) delete next[key];
+    else next[key] = { until: days ? new Date(Date.now() + days * 86400000).toISOString().slice(0, 10) : null, at: new Date().toISOString() };
+    try { localStorage.setItem('todayDone', JSON.stringify(next)); } catch { /* best-effort */ }
+    return next;
+  });
+  const taskData = useMemo(() => buildTasks(digest, { done: todayDone }), [digest, todayDone]);
+  const [taskFilter, setTaskFilter] = useState('all');
+  const [showAllTasks, setShowAllTasks] = useState(false);
   const clothingDue = useMemo(() => { try { return clothingDueCount(loadClothing()); } catch { return 0; } }, []);
   const gadishBring = useMemo(() => {
     try {
@@ -1591,6 +1608,89 @@ const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpen
           </div>
         ))}
       </section>
+
+      {digest && (() => {
+        const KIND = TASK_KINDS;
+        const counts = {}; taskData.tasks.forEach(t => { counts[t.kind] = (counts[t.kind] || 0) + 1; });
+        const list = taskData.tasks.filter(t => taskFilter === 'all' || t.kind === taskFilter);
+        const shown = showAllTasks ? list : list.slice(0, 12);
+        const go = (t) => { if (t.cust && onOpenCustomer) onOpenCustomer(t.cust); else if (t.view) onOpenProc(t.view); else if (t.tab) setActiveTab(t.tab); };
+        return (
+          <section aria-label="היום שלי" className={`${card} overflow-hidden`}>
+            <div className="px-4 pt-4 pb-2 flex flex-wrap items-center gap-2">
+              <h2 className={`font-bold ${strong}`}>היום שלי</h2>
+              <span className={`text-xs ${muted}`}>{taskData.tasks.length} משימות מכל המערכת · לפי כמה כסף על הכף{taskData.hidden ? ` · ${taskData.hidden} טופלו / נדחו` : ''}</span>
+              <div className="flex flex-wrap gap-1 mr-auto">
+                {[['all', 'הכל', taskData.tasks.length], ...Object.keys(KIND).filter(k => counts[k]).map(k => [k, KIND[k].label, counts[k]])].map(([k, l, n]) => (
+                  <button key={k} type="button" aria-pressed={taskFilter === k} onClick={() => setTaskFilter(k)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold border ${taskFilter === k ? 'bg-slate-900 text-white border-slate-900' : (isDarkMode ? 'border-slate-600 text-slate-300' : 'border-slate-200 text-slate-600')}`}>{l} ({n})</button>
+                ))}
+              </div>
+            </div>
+            {!list.length ? <p className={`px-4 pb-4 text-sm ${muted}`}>אין משימות פתוחות כאן 🎉</p> : (
+              <ul className={`divide-y ${isDarkMode ? 'divide-slate-700/60' : 'divide-slate-100'}`}>
+                {shown.map(t => (
+                  <li key={t.key} className="px-4 py-2.5 flex items-center gap-3">
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ background: toneDot[KIND[t.kind]?.tone || 'ok'] }} />
+                    <button type="button" onClick={() => go(t)} className="flex-1 min-w-0 text-right">
+                      <span className={`text-[11px] font-semibold ${muted}`}>{KIND[t.kind]?.label}</span>
+                      <span className={`block text-sm font-semibold truncate ${strong}`}>{t.title}</span>
+                      <span className={`block text-xs truncate ${muted}`}>{t.sub}</span>
+                    </button>
+                    {t.value > 0 && <span className={`text-sm font-bold tabular-nums shrink-0 ${strong}`}>{formatShort(t.value)}</span>}
+                    <div className="flex gap-1 shrink-0">
+                      <button type="button" onClick={() => setTaskDone(t.key, 14)} title="סמן שטופל — יורד מהרשימה ל-14 יום; אם המצב לא השתנה עד אז, יחזור" className={`px-2 py-1 rounded-lg text-xs font-semibold border ${isDarkMode ? 'border-emerald-500/40 text-emerald-300' : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'}`}>טופל</button>
+                      <select aria-label="דחה" value="" onChange={e => { if (e.target.value) setTaskDone(t.key, Number(e.target.value)); }} style={isDarkMode ? { background: '#0f172a', color: '#f1f5f9' } : {}}
+                        className={`px-1.5 py-1 rounded-lg text-xs border ${isDarkMode ? 'border-slate-600' : 'border-slate-200 bg-white'}`}>
+                        <option value="">דחה…</option><option value="1">למחר</option><option value="3">ל-3 ימים</option><option value="7">לשבוע</option><option value="30">לחודש</option>
+                      </select>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {list.length > 12 && <button type="button" onClick={() => setShowAllTasks(v => !v)} className={`w-full py-2 text-xs font-semibold border-t ${isDarkMode ? 'border-slate-700 text-blue-300' : 'border-slate-100 text-blue-700'}`}>{showAllTasks ? 'הצג פחות' : `הצג את כל ${list.length}`}</button>}
+            {taskData.hidden > 0 && <button type="button" onClick={() => { if (window.confirm('להחזיר לרשימה את כל המשימות שסומנו "טופל" או נדחו?')) { Object.keys(todayDone).forEach(k => setTaskDone(k, null)); } }} className={`w-full py-1.5 text-[11px] ${muted} hover:underline`}>החזר משימות שטופלו / נדחו ({taskData.hidden})</button>}
+          </section>
+        );
+      })()}
+
+      {digest?.debts && digest.cashOut && (() => {
+        const months = []; const now = new Date();
+        for (let i = 0; i < 6; i++) { const dt = new Date(now.getFullYear(), now.getMonth() + i, 1); months.push(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`); }
+        const inM = Object.fromEntries((digest.debts.cashIn || []).map(x => [x.m, x.value])), outM = Object.fromEntries(digest.cashOut.map(x => [x.m, x.value]));
+        const later = (arr) => arr.filter(x => x.m > months[5]).reduce((a, x) => a + x.value, 0);
+        const rows = months.map(m => ({ m, in: inM[m] || 0, out: outM[m] || 0 }));
+        const max = Math.max(1, ...rows.map(r => Math.max(r.in, r.out)));
+        const MON = ['ינו׳','פבר׳','מרץ','אפר׳','מאי','יוני','יולי','אוג׳','ספט׳','אוק׳','נוב׳','דצמ׳'];
+        return (
+          <section aria-label="תזרים" className={`${card} p-4`}>
+            <div className="flex flex-wrap items-baseline gap-x-3">
+              <h2 className={`font-bold ${strong}`}>כסף שכבר מחויב — נכנס מול יוצא</h2>
+              <span className={`text-xs ${muted}`}>נכנס: חובות הלקוחות הפתוחים, לפי תאריך הפירעון + כמה כל לקוח מאחר בדרך כלל{digest.debts.payDelay?.median != null ? ` (באמצע: ${digest.debts.payDelay.median} ימים)` : ' (נלמד מהלילה הבא — בינתיים לפי תאריך הפירעון)'}. יוצא: הזמנות הרכש הפתוחות, לפי תנאי התשלום לספק. בלי מכירות וקניות עתידיות.</span>
+            </div>
+            <div className="mt-3 space-y-1.5">
+              {rows.map(r => (
+                <div key={r.m} className="grid grid-cols-[3.5rem_1fr_5rem] items-center gap-2 text-xs">
+                  <span className={muted}>{MON[Number(r.m.slice(5)) - 1]} {r.m.slice(2, 4)}</span>
+                  <div className="space-y-0.5">
+                    <div className="h-2.5 rounded bg-emerald-500" style={{ width: `${r.in / max * 100}%` }} title={`נכנס ${formatCurrency(r.in)}`} />
+                    <div className="h-2.5 rounded bg-orange-400" style={{ width: `${r.out / max * 100}%` }} title={`יוצא ${formatCurrency(r.out)}`} />
+                  </div>
+                  <span className={`text-left tabular-nums font-bold ${r.in - r.out >= 0 ? (isDarkMode ? 'text-emerald-300' : 'text-emerald-700') : 'text-red-500'}`} dir="ltr">{r.in - r.out >= 0 ? '+' : ''}{formatShort(r.in - r.out)}</span>
+                </div>
+              ))}
+            </div>
+            <p className={`mt-2 text-[11px] flex flex-wrap gap-x-4 ${muted}`}>
+              <span><span className="inline-block w-2.5 h-2.5 rounded-sm bg-emerald-500 align-middle" /> נכנס {formatShort(rows.reduce((a, r) => a + r.in, 0))}</span>
+              <span><span className="inline-block w-2.5 h-2.5 rounded-sm bg-orange-400 align-middle" /> יוצא {formatShort(rows.reduce((a, r) => a + r.out, 0))}</span>
+              {(later(digest.debts.cashIn || []) || later(digest.cashOut)) ? <span>אחרי {MON[Number(months[5].slice(5)) - 1]}: נכנס {formatShort(later(digest.debts.cashIn || []))} · יוצא {formatShort(later(digest.cashOut))}</span> : null}
+              <button type="button" onClick={() => setActiveTab('debts')} className={`underline ${isDarkMode ? 'text-blue-300' : 'text-blue-700'}`}>חובות לקוחות</button>
+              <button type="button" onClick={() => onOpenProc('orders')} className={`underline ${isDarkMode ? 'text-blue-300' : 'text-blue-700'}`}>תזרים רכש</button>
+            </p>
+          </section>
+        );
+      })()}
 
       <section aria-label="דורש טיפול">
         <h2 className={`font-bold mb-2 ${strong}`}>דורש טיפול</h2>
@@ -8019,6 +8119,8 @@ const App = ({ access = { full: true, areas: [] } }) => {
   const prioritySync = usePrioritySync({ enabled: full, onDone: setLastSyncAt });
   const requestPrioritySync = () => { setSyncCenterOpen(true); setIsMobileMenuOpen(false); };
   useEffect(() => { idbGet('priorityCustomers').then(v => { if (v && typeof v === 'object') setPriorityCustomers(v); }).catch(() => {}); }, []);
+  // the customer card (CustomerCard.jsx) — opens from anywhere
+  const [custCardId, setCustCardId] = useState(null);
   // customer debts (dataset custDebts, from the server) → a badge on the customers screen
   const [debtsById, setDebtsById] = useState({});
   useEffect(() => { idbGet('custDebts').then(v => { if (!v) return; const a = debtAging(v); setDebtsById(Object.fromEntries(a.customers.filter(c => c.overdue > 0).map(c => [c.id, { overdue: c.overdue, maxLate: c.maxLate, bal: c.bal }]))); }).catch(() => {}); }, []);
@@ -9534,7 +9636,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
           )}
           {/* Overview */}
           {activeTab==='overview' && (
-            <OverviewPage isDarkMode={isDarkMode} setActiveTab={setActiveTab} onOpenCustomers={(v)=>{ setCustView(v); setActiveTab('customers'); }} onOpenProc={(v)=>{ setProcView(v); setActiveTab('procurement'); }} salesLines={procSalesLines} stoppedCount={stoppedPairs.length} dueCount={duePairs.length}/>
+            <OverviewPage isDarkMode={isDarkMode} setActiveTab={setActiveTab} onOpenCustomers={(v)=>{ setCustView(v); setActiveTab('customers'); }} onOpenProc={(v)=>{ setProcView(v); setActiveTab('procurement'); }} onOpenCustomer={setCustCardId} salesLines={procSalesLines} stoppedCount={stoppedPairs.length} dueCount={duePairs.length}/>
           )}
 
           {/* Customers */}
@@ -9544,7 +9646,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
               productData={customerProductEff}
               priorityRange={salesLinesRange}
               customerCards={priorityCustomers}
-              debtsById={debtsById} onOpenDebts={()=>setActiveTab('debts')}
+              debtsById={debtsById} onOpenDebts={()=>setActiveTab('debts')} onOpenCustomer={setCustCardId}
               stoppedPairs={stoppedPairs}
               duePairs={duePairs}
               watchOff={custWatchOff} offSet={custOffSet} onToggleWatch={toggleCustWatch}
@@ -9567,7 +9669,9 @@ const App = ({ access = { full: true, areas: [] } }) => {
           {/* Summary */}
           {activeTab==='stockcount' && <StockCountPage isDarkMode={isDarkMode}/>}
           {activeTab==='yearcount' && <YearCountPage isDarkMode={isDarkMode} full={full} idbGet={idbGet}/>}
-          {activeTab==='debts' && full && <DebtsPage isDarkMode={isDarkMode} idbGet={idbGet}/>}
+          {activeTab==='debts' && full && <React.Suspense fallback={<div className="py-20 text-center"><Loader2 className="w-7 h-7 animate-spin inline"/></div>}><DebtsPage isDarkMode={isDarkMode} idbGet={idbGet} onOpenCustomer={setCustCardId}/></React.Suspense>}
+          {custCardId && full && <React.Suspense fallback={null}><CustomerCard id={custCardId} onClose={()=>setCustCardId(null)} isDarkMode={isDarkMode} salesLines={procSalesLines} customers={priorityCustomers} stoppedPairs={stoppedPairs} idbGet={idbGet}
+            onOpenProduct={(sku)=>{ setCustCardId(null); openProductCard(sku); }} onOpenDebts={()=>{ setCustCardId(null); setActiveTab('debts'); }}/></React.Suspense>}
           {activeTab==='clothing' && <ClothingPage isDarkMode={isDarkMode}/>}
           {activeTab==='warehouses' && <GadishPage isDarkMode={isDarkMode} full={full} salesAvgDaily={gadishAvgDaily} costOf={full ? gadishCostOf : null} onOpenCard={full ? openProductCard : null}/>}
 

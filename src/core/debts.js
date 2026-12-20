@@ -51,7 +51,7 @@ export const debtAging = (data, { today = new Date().toISOString().slice(0, 10),
     const bal = Number(c.bal) || 0;
     if (overdue > Math.max(0, bal)) overdue = Math.max(0, bal); // never more than the ledger balance
     const limit = Number(limits[id]) || 0;
-    const row = { id, name: c.n || id, bal, overdue: Math.round(overdue), buckets, maxLate, oldestDue, avgLate: overdue > 0 ? Math.round(weightedLate / overdue) : 0,
+    const row = { id, name: c.n || id, bal, ord: Number(c.ord) || 0, doc: Number(c.doc) || 0, overdue: Math.round(overdue), buckets, maxLate, oldestDue, avgLate: overdue > 0 ? Math.round(weightedLate / overdue) : 0,
       items, limit, overLimit: limit > 0 && bal > limit ? Math.round(bal - limit) : 0 };
     customers.push(row);
     totals.bal += bal; totals.overdue += overdue; totals.items += items.length;
@@ -70,4 +70,40 @@ export const debtChanges = (prev = {}, summary = []) => {
   const changed = summary.filter(x => !prev[x.id] || Math.abs((Number(prev[x.id].bal) || 0) - (Number(x.bal) || 0)) >= 0.5).map(x => x.id);
   const gone = Object.keys(prev).filter(id => !now.has(id));
   return { changed, gone };
+};
+
+// ─── Learning how each customer really pays ───
+// Every night the open invoices are compared with yesterday's: an invoice that is gone was paid (that day).
+// payLog: { custNo: [{ iv, due, paid, s }] }. Returns the median days past the due date, per customer and overall.
+const median = (arr) => { if (!arr.length) return null; const a = arr.slice().sort((x, y) => x - y); return a[Math.floor(a.length / 2)]; };
+export const payDelaysOf = (payLog = {}) => {
+  const byCust = {}; const all = [];
+  Object.entries(payLog).forEach(([id, list]) => {
+    const lates = (list || []).filter(x => x.due && x.paid).map(x => daysBetweenIso(x.due, x.paid));
+    all.push(...lates);
+    if (lates.length) byCust[id] = { median: median(lates), n: lates.length };
+  });
+  return { byCust, global: { median: all.length >= 10 ? median(all) : null, n: all.length } };
+};
+// When the money from the open invoices is expected: due date + how late this customer usually pays
+// (his own median after 2+ paid invoices, else everyone's, else on the due date). Overdue → no earlier than today.
+export const expectedCollections = (aging, delays = { byCust: {}, global: {} }, { today = new Date().toISOString().slice(0, 10) } = {}) => {
+  const months = {};
+  const addDays = (iso, n) => new Date(Date.parse(iso + 'T00:00:00Z') + n * DAY).toISOString().slice(0, 10);
+  (aging?.customers || []).forEach(c => {
+    const own = delays.byCust?.[c.id];
+    const lag = own && own.n >= 2 ? Math.max(0, own.median) : Math.max(0, delays.global?.median || 0);
+    c.items.forEach(it => {
+      if (!(it.open > 0)) return;
+      let when = addDays(it.due || today, lag);
+      if (when < today) when = today;
+      const m = when.slice(0, 7); months[m] = (months[m] || 0) + it.open;
+    });
+  });
+  return Object.keys(months).sort().map(m => ({ m, value: Math.round(months[m]) }));
+};
+// Invoices that were open yesterday and are gone today = paid today (only for customers whose invoices were read again).
+export const paidSince = (prevItems = [], nowItems = [], today) => {
+  const now = new Set(nowItems.map(x => x.iv));
+  return prevItems.filter(x => x.iv && (Number(x.s) || 0) > 0 && !now.has(x.iv)).map(x => ({ iv: x.iv, due: x.due || x.d || '', paid: today, s: x.s }));
 };

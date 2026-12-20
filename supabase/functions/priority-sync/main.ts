@@ -36,7 +36,7 @@
 // shown in the sync center); a "limit exceeded" answer stops the job at once (no retries) and pauses the
 // syncs until the 1st; a failed / missing sync, and 80% of the quota, are emailed once.
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
-import { SYNC_FORMS, syncMonthsOf, describeFromMetadata, planParts, partOfStep, NIGHTLY_PARTS, WEEKLY_PARTS, MONTHLY_PARTS, runStep, finalizeSync, MissingFieldError, OVERLAP_DAYS, buildDigest, renderDigestHtml, pickAlerts, renderAlertsHtml, pickMorningAlerts, renderMorningHtml, parseShipments, mergeShipmentFile, debtChanges } from './core.js'; // the same commit as this file (index.ts pins it)
+import { SYNC_FORMS, syncMonthsOf, describeFromMetadata, planParts, partOfStep, NIGHTLY_PARTS, WEEKLY_PARTS, MONTHLY_PARTS, runStep, finalizeSync, MissingFieldError, OVERLAP_DAYS, buildDigest, renderDigestHtml, pickAlerts, renderAlertsHtml, pickMorningAlerts, renderMorningHtml, parseShipments, mergeShipmentFile, debtChanges, paidSince } from './core.js'; // the same commit as this file (index.ts pins it)
 
 const ROOT = (Deno.env.get('PRIORITY_ROOT') || 'https://p.priority-connect.online/odata/Priority/tabA974E.ini/gate').replace(/\/+$/, '');
 const PAT = Deno.env.get('PRIORITY_PAT') || '';
@@ -443,7 +443,7 @@ const SITE_URL = 'https://orrg1.github.io/Doron-Gates-Sells/';
 async function digestData() {
   const app = await readState(['procurementStock', 'procurementSupplier', 'procurementCost', 'procurementCurrency', 'exchangeRates', 'openOrders', 'procShipSupplierMap',
     'procOutlierDecisions', 'procurementLeadTime', 'procLeadAddTransit', 'excludeCurrentMonth', 'procSkipStockoutMonths', 'procurementMinStock', 'procurementCostHistory',
-    'procurementMOQ', 'procurementNames', 'prioritySyncAt', 'procAvgWindow', 'procMonthsToStock', 'procDefaultLeadTime', 'procOrderBlock', 'procShipPoLinks', 'procShipReceived', 'procShipDelivery', 'procShipExtraSups', 'procAlertSnooze', 'procOwnMadeAlertDays', 'procPackSize', 'whGadish', 'whGadishDays', 'procShipManual', 'procPoExclude', 'procBom', 'procSupInfo', 'procPayTerms', 'custCreditLimits']);
+    'procurementMOQ', 'procurementNames', 'prioritySyncAt', 'procAvgWindow', 'procMonthsToStock', 'procDefaultLeadTime', 'procOrderBlock', 'procShipPoLinks', 'procShipReceived', 'procShipDelivery', 'procShipExtraSups', 'procAlertSnooze', 'procOwnMadeAlertDays', 'procPackSize', 'whGadish', 'whGadishDays', 'procShipManual', 'procPoExclude', 'procBom', 'procSupInfo', 'procPayTerms', 'custCreditLimits', 'custDebtNotes', 'custPayLog']);
   const sets: Record<string, unknown> = {};
   for (const k of ['procSalesLines', 'procPurchaseLines', 'procShipments', 'stockHistory', 'procPoMeta', 'procItemsExtra', 'dashboardSalesData', 'custDebts']) sets[k] = await readDataset(k);
   // The email looks back at most ~2 years (12-month averages, a year-ago week, the trend year) — older invoice
@@ -508,6 +508,8 @@ async function pullBomAndSuppliers(source = 'weekly') {
 // again only for customers whose balance moved. A customer who is gone from the list paid up — dropped, no read.
 // The weekly sync (and "full") reads everything, to catch anything missed.
 const DEBT_ITEMS = 'OBLIGO_FNCITEMS_SUBFORM($select=IVNUM,BALDATE,FNCDATE,SUM1,DETAILS)';
+const DEBT_SUM = 'CUSTNAME,CUSTDES,ACC_DEBIT,ORD_DEBIT,DOC_DEBIT'; // + open orders / delivery notes not invoiced yet (same rows)
+const sumOf = (x: any) => ({ n: x.CUSTDES || '', bal: Number(x.ACC_DEBIT) || 0, ord: Number(x.ORD_DEBIT) || 0, doc: Number(x.DOC_DEBIT) || 0 });
 const debtItemsOf = (x: any) => (x.OBLIGO_FNCITEMS_SUBFORM || []).map((it: any) => ({ iv: it.IVNUM || '', d: String(it.BALDATE || '').slice(0, 10), due: String(it.FNCDATE || '').slice(0, 10), s: Number(it.SUM1) || 0, t: it.DETAILS || '' }));
 async function pullDebts({ full = false, source = 'nightly' }: { full?: boolean; source?: string } = {}) {
   const ctr = { rows: 0, calls: 0 };
@@ -516,24 +518,36 @@ async function pullDebts({ full = false, source = 'nightly' }: { full?: boolean;
     const prevCust: Record<string, any> = prev?.customers || {};
     const doFull = full || !prev;
     const customers: Record<string, any> = {};
+    const refreshedIds: string[] = [];
     let read = 0;
     if (doFull) {
-      const rows = await query('OBLIGO', { select: 'CUSTNAME,CUSTDES,ACC_DEBIT', filter: 'ACC_DEBIT ne 0', expand: DEBT_ITEMS }, ctr);
-      for (const x of rows) customers[String(x.CUSTNAME).trim()] = { n: x.CUSTDES || '', bal: Number(x.ACC_DEBIT) || 0, items: debtItemsOf(x) };
+      const rows = await query('OBLIGO', { select: DEBT_SUM, filter: 'ACC_DEBIT ne 0', expand: DEBT_ITEMS }, ctr);
+      for (const x of rows) { const id = String(x.CUSTNAME).trim(); customers[id] = { ...sumOf(x), items: debtItemsOf(x) }; refreshedIds.push(id); }
       read = rows.length;
     } else {
-      const sum = await query('OBLIGO', { select: 'CUSTNAME,CUSTDES,ACC_DEBIT', filter: 'ACC_DEBIT ne 0' }, ctr);
-      const summary = sum.map((x: any) => ({ id: String(x.CUSTNAME).trim(), n: x.CUSTDES || '', bal: Number(x.ACC_DEBIT) || 0 }));
+      const sum = await query('OBLIGO', { select: DEBT_SUM, filter: 'ACC_DEBIT ne 0' }, ctr);
+      const summary = sum.map((x: any) => ({ id: String(x.CUSTNAME).trim(), ...sumOf(x) }));
       const { changed } = debtChanges(prevCust, summary);
       const fresh: Record<string, any[]> = {};
       for (let i = 0; i < changed.length; i += 15) {
         const ids = changed.slice(i, i + 15);
         const filter = ids.map(id => `CUSTNAME eq '${id.replace(/'/g, "''")}'`).join(' or ');
         const rows = await query('OBLIGO', { select: 'CUSTNAME', filter, expand: DEBT_ITEMS }, ctr);
-        for (const x of rows) fresh[String(x.CUSTNAME).trim()] = debtItemsOf(x);
+        for (const x of rows) { const id = String(x.CUSTNAME).trim(); fresh[id] = debtItemsOf(x); refreshedIds.push(id); }
       }
-      for (const c of summary) customers[c.id] = { n: c.n, bal: c.bal, items: fresh[c.id] ?? prevCust[c.id]?.items ?? [] };
+      for (const c of summary) { const { id, ...rest } = c; customers[id] = { ...rest, items: fresh[id] ?? prevCust[id]?.items ?? [] }; }
       read = changed.length;
+    }
+    // learning how each customer pays: invoices open last time and gone now were paid today
+    // (customers who paid up completely are gone from the list — all their open invoices count as paid)
+    if (prev) {
+      const today = israelDay();
+      const log = (await readState(['custPayLog'])).custPayLog || {};
+      let added = 0;
+      const learn = (id: string, nowItems: any[]) => { const p = paidSince(prevCust[id]?.items || [], nowItems, today); if (p.length) { log[id] = [...(log[id] || []), ...p].slice(-24); added += p.length; } };
+      refreshedIds.forEach(id => { if (prevCust[id]) learn(id, customers[id]?.items || []); });
+      Object.keys(prevCust).filter(id => !customers[id]).forEach(id => learn(id, []));
+      if (added) await writeState({ custPayLog: log });
     }
     const at = new Date().toISOString();
     const out = { at, fullAt: doFull ? at : (prev?.fullAt || null), customers };
@@ -631,17 +645,20 @@ async function sendMorning(by: string, force = false) {
   const d: any = await digestData();
   try { await snapshotForecast(d); } catch { /* best-effort */ }
   const snooze = ((await readState(['procAlertSnooze'])).procAlertSnooze) || {};
-  const m = pickMorningAlerts(d, st.alertsMorning || {}, snooze, { ownMadeDays: Number(st.procOwnMadeAlertDays) || 14 });
+  const todayDone = ((await readState(['todayDone'])).todayDone) || {};
+  const m = pickMorningAlerts(d, st.alertsMorning || {}, snooze, { ownMadeDays: Number(st.procOwnMadeAlertDays) || 14, todayDone });
   let sent: unknown = null;
   // second warehouse: what to bring from גדיש (also kept for people who see only the warehouses screen)
   const gadish: any[] = d.gadishBring || [];
   await writeState({ whGadishBring: { at: new Date().toISOString(), items: gadish } });
   const late: any[] = m.lateShips || [];
-  if (m.current.length || m.resolved.length || gadish.length || late.length) {
+  const tasks: any[] = m.tasks || [];
+  const holdN = tasks.filter((t: any) => t.kind === 'hold').length, collectN = tasks.filter((t: any) => t.kind === 'collect').length;
+  if (m.current.length || m.resolved.length || gadish.length || late.length || tasks.length) {
     const newCount = m.current.filter((x: any) => x.isNew).length;
-    const parts = [m.buy.length ? `${m.buy.length} מוצרים להזמין מ-${m.bySupplier.length} ספקים` : '', m.make.length ? `${m.make.length} לייצור` : '', gadish.length ? `${gadish.length} להביא מגדיש` : '', late.length ? `${late.length} משלוחים שעבר מועדם` : ''].filter(Boolean);
-    const subject = m.current.length || gadish.length || late.length
-      ? `תזכורת בוקר: ${parts.join(' · ')}${newCount ? ` (${newCount} חדשים)` : ''}`
+    const parts = [m.buy.length ? `${m.buy.length} מוצרים להזמין מ-${m.bySupplier.length} ספקים` : '', m.make.length ? `${m.make.length} לייצור` : '', gadish.length ? `${gadish.length} להביא מגדיש` : '', late.length ? `${late.length} משלוחים שעבר מועדם` : '', holdN ? `${holdN} לבדוק לפני משלוח` : '', collectN ? `${collectN} לגבות` : ''].filter(Boolean);
+    const subject = m.current.length || gadish.length || late.length || tasks.length
+      ? `תזכורת בוקר: ${parts.join(' · ') || `${tasks.length} משימות להיום`}${newCount ? ` (${newCount} חדשים)` : ''}`
       : `תזכורת בוקר: כל המוצרים טופלו (${m.resolved.length})`;
     sent = await sendMail(subject, renderMorningHtml(m, [], { siteUrl: SITE_URL, gadish }));
   }

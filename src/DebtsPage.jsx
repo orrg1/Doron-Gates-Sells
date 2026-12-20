@@ -28,7 +28,7 @@ async function fetchDebtsFromServer() {
   return gunzipJson(blob, row.path.endsWith('.gz'));
 }
 
-export default function DebtsPage({ isDarkMode, idbGet }) {
+export default function DebtsPage({ isDarkMode, idbGet, onOpenCustomer = null }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState('');
@@ -190,7 +190,7 @@ export default function DebtsPage({ isDarkMode, idbGet }) {
                 return (
                   <React.Fragment key={c.id}>
                     <tr className={`cursor-pointer ${dark ? 'hover:bg-slate-700/30' : 'hover:bg-slate-50'}`} onClick={() => setOpen(isOpen ? null : c.id)}>
-                      <td className={`px-3 py-2.5 font-medium ${strong}`}>{c.name}<span className={`block text-[11px] font-mono ${muted}`}>{c.id}</span></td>
+                      <td className={`px-3 py-2.5 font-medium ${strong}`}>{onOpenCustomer ? <button type="button" onClick={e => { e.stopPropagation(); onOpenCustomer(c.id); }} className="hover:underline text-right" title="כרטיס לקוח">{c.name}</button> : c.name}<span className={`block text-[11px] font-mono ${muted}`}>{c.id}</span></td>
                       <td className="px-3 py-2.5 tabular-nums font-semibold">{ils(c.bal)}</td>
                       <td className={`px-3 py-2.5 tabular-nums font-bold ${c.overdue > 0 ? 'text-red-500' : muted}`}>{c.overdue > 0 ? ils(c.overdue) : '—'}</td>
                       <td className="px-3 py-2.5 text-xs">{c.maxLate > 0 ? <><span className="font-bold" style={{ color: BUCKET_COLOR[c.maxLate > 90 ? 'over90' : c.maxLate > 60 ? 'd90' : c.maxLate > 30 ? 'd60' : 'd30'] }}>{c.maxLate} ימים</span><span className={`block ${muted}`}>מ-{dmy(c.oldestDue)}</span></> : <span className={muted}>—</span>}</td>

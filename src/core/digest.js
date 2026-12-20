@@ -4,8 +4,9 @@
 import { mergeLinesIntoMonthly, detectOutliers, saleLineId, supplierLeadTimes, matchShipSupplier, shipmentStage, daysBetween, stockTimelines, stockoutSummary,
   purchasePriceHistory, priceIncreases, priceCheck, linkShipmentsToPOs, returnsAnalysis, productStartDates, inactiveSkusOf, withShipMarks, withShipSups, applyCardNames, DAY_MS, isoToDisplay, manualToShipments, manualLate } from './data.js';
 import { gadishBringList } from './warehouse.js';
-import { debtAging, DEBT_BUCKETS } from './debts.js';
-import { computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './procModel.js';
+import { debtAging, DEBT_BUCKETS, payDelaysOf, expectedCollections } from './debts.js';
+import { buildTasks } from './tasks.js';
+import { orderPayments, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './procModel.js';
 
 // Items that sell but whose stock + incoming is well beyond the plan's need.
 export const excessOf = (products, marginMonths = 3) => {
@@ -243,8 +244,27 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
     lateShips,
     // customer debts (Priority's obligo, pulled every night): aging by due date and the most overdue customers
     debts: sets.custDebts ? (() => { const a = debtAging(sets.custDebts, { today, limits: app.custCreditLimits || {} });
+      const notes = app.custDebtNotes || {};
+      const lite = (c) => ({ id: c.id, name: c.name, bal: Math.round(c.bal), overdue: c.overdue, maxLate: c.maxLate, oldestDue: c.oldestDue, ord: Math.round(c.ord), doc: Math.round(c.doc) });
+      const delays = payDelaysOf(app.custPayLog || {});
+      const ancientList = a.customers.filter(c => c.maxLate > 365 && c.overdue > 0);
       return { at: a.at, total: a.totals.bal, overdue: a.totals.overdue, buckets: a.totals.buckets, overLimit: a.totals.overLimit,
-        top: a.customers.filter(c => c.maxLate > 60 && c.overdue > 0).slice(0, 10).map(c => ({ id: c.id, name: c.name, bal: Math.round(c.bal), overdue: c.overdue, maxLate: c.maxLate, oldestDue: c.oldestDue })) }; })() : null,
+        top: a.customers.filter(c => c.maxLate > 60 && c.overdue > 0).slice(0, 10).map(lite),
+        // old debt + an open order / delivery note not invoiced yet → check before releasing more goods
+        holds: a.customers.filter(c => c.maxLate > 60 && c.overdue > 0 && (c.ord > 0 || c.doc > 0)).map(lite),
+        followDue: a.customers.filter(c => notes[c.id]?.follow && notes[c.id].follow <= today).map(c => ({ ...lite(c), follow: notes[c.id].follow, note: notes[c.id].text || '' })),
+        // the biggest overdue debts (30+ days, over ₪5K) with no follow-up date — what to chase next (not the ancient ones)
+        chase: a.customers.filter(c => c.maxLate > 30 && c.maxLate <= 365 && c.overdue >= 5000 && !notes[c.id]?.follow).slice(0, 8).map(lite),
+        ancient: { n: ancientList.length, value: Math.round(ancientList.reduce((s2, c) => s2 + c.overdue, 0)) },
+        payDelay: delays.global, cashIn: expectedCollections(a, delays, { today }) }; })() : null,
+    // money out: open purchase orders by the supplier's payment terms (the same calculation as the cash-flow chart)
+    cashOut: (() => { const b = {}; const cur = today.slice(0, 7);
+      orderPayments(ordersEnriched, { manual: app.procPayTerms || {}, supInfo: app.procSupInfo || {} }).forEach(pm => {
+        if (!pm.date) return; let m = `${pm.date.getFullYear()}-${String(pm.date.getMonth() + 1).padStart(2, '0')}`; if (m < cur) m = cur; b[m] = (b[m] || 0) + pm.value; });
+      return Object.keys(b).sort().map(m => ({ m, value: Math.round(b[m]) })); })(),
+    // excess stock, for "who to offer it to" (customer card, the excess view)
+    excessItems: excess.filter(p => p.onHandExcess > 0).slice(0, 400)
+      .map(p => ({ k: p.sku, name: p.name, qty: Math.round(p.onHandExcess), value: Math.round(p.excessValue || 0), months: Math.round(p.coverMonths || 0) })),
     // open PO lines to look at: half a year old with no shipment, or an item that is inactive in Priority
     poIssues: {
       stale: ordersEnriched.filter(o => o.stale && !o.excluded).map(o => ({ po: o.poNumber, sup: o.supplier, k: o.productKey, name: o.productName, qty: o.orderedQty, days: o.ageDays })).sort((a, b) => b.days - a.days),
@@ -370,8 +390,12 @@ export const isSnoozed = (x, snooze = {}, todayIso) => {
 };
 // Own-made products are listed only when nearly out (cover under ownMadeDays, default 14, or no stock) —
 // they can be made quickly; products bought from suppliers are listed as soon as they are "order now".
-export const pickMorningAlerts = (d, state = {}, snooze = {}, { now = Date.now(), ownMadeDays = 14 } = {}) => {
+export const pickMorningAlerts = (d, state = {}, snooze = {}, { now = Date.now(), ownMadeDays = 14, todayDone = {} } = {}) => {
   const today = new Date(now).toISOString().slice(0, 10);
+  // "היום שלי" tasks other than ordering (ordering has its own detailed table): hold / collect / receive / late / check
+  const prevTasks = new Set(state.taskKeys || []);
+  const taskList = buildTasks(d, { done: todayDone, today }).tasks.filter(t => t.kind !== 'order' && t.kind !== 'make');
+  const tasks = taskList.map(t => ({ ...t, isNew: !prevTasks.has(t.key) }));
   const prev = state.items || {};
   const all = d.alertSource?.stock || [];
   const snoozed = all.filter(x => isSnoozed(x, snooze, today));
@@ -394,7 +418,7 @@ export const pickMorningAlerts = (d, state = {}, snooze = {}, { now = Date.now()
   buy.forEach(x => { (groups[x.supplier || 'ספק לא ידוע'] ||= []).push(x); });
   const bySupplier = Object.entries(groups).map(([name, items]) => ({ name, items, newCount: items.filter(x => x.isNew).length, minCover: Math.min(...items.map(x => x.coverDays ?? 999)) }))
     .sort((a, b) => (b.newCount > 0) - (a.newCount > 0) || a.minCover - b.minCover || b.items.length - a.items.length);
-  return { current, buy, make, bySupplier, ownMadeDays, resolved, snoozedCount: snoozed.length, lateShips: d.lateShips || [], nextState: { items, lastSent: state.lastSent || null } };
+  return { current, buy, make, bySupplier, ownMadeDays, resolved, snoozedCount: snoozed.length, lateShips: d.lateShips || [], tasks, nextState: { items, lastSent: state.lastSent || null, taskKeys: taskList.map(t => t.key) } };
 };
 export const renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
   const row = (cells) => `<tr>${cells.map(c => `<td align="right" style="padding:6px;border-bottom:1px solid #f1f5f9;font-size:13px;vertical-align:top">${c}</td>`).join('')}</tr>`;
@@ -419,6 +443,13 @@ export const renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
   <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:16px 8px">
   <table width="100%" cellpadding="0" cellspacing="0" style="max-width:660px;width:100%;background:#fff;border-radius:12px;overflow:hidden" dir="rtl">
   <tr><td style="background:#C8322B;color:#fff;padding:14px 18px;font-size:17px;font-weight:bold">תזכורת בוקר — ${esc(title)}${newCount ? ` <span style="font-size:13px;font-weight:normal">(${newCount} חדשים)</span>` : ''}</td></tr>
+  ${(m.tasks || []).length ? (() => {
+    const KIND = { hold: ['לבדוק לפני שמשחררים סחורה', '#C8322B'], collect: ['לגבות', '#C8322B'], receive: ['לקבל', '#2E8B57'], late: ['הזמנה באיחור', '#D9822B'], check: ['לבדוק', '#64748b'] };
+    const list = m.tasks.slice().sort((a, b) => (b.isNew - a.isNew)).slice(0, 15);
+    return `<tr><td style="padding:14px 18px"><h2 style="margin:0 0 4px;font-size:15px;color:#0f172a">משימות היום (${m.tasks.length})</h2>
+    <p style="margin:0 0 8px;font-size:12px;color:#64748b">מכל המערכת — לפי כמה כסף על הכף. באתר, ב"היום שלי", אפשר לסמן "טופל" או "דחה".</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${list.map(t => row([`<span style="color:${KIND[t.kind]?.[1] || '#64748b'};font-size:11px;font-weight:bold">${esc(KIND[t.kind]?.[0] || '')}</span>${t.isNew ? ' <span style="background:#C8322B;color:#fff;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:bold">חדש</span>' : ''}<br><b>${esc(t.title)}</b><br><span style="color:#64748b;font-size:12px">${esc(t.sub)}</span>`])).join('')}</table>
+    ${m.tasks.length > list.length ? `<p style="margin:6px 0 0;font-size:12px;color:#64748b">ועוד ${m.tasks.length - list.length} באתר</p>` : ''}</td></tr>`; })() : ''}
   ${m.resolved.length ? `<tr><td style="padding:12px 18px;background:#f0fdf4;font-size:13px;color:#166534"><b>טופלו מאז אתמול:</b> ${m.resolved.map(r => `${esc(r.name)} — ${esc(r.why)}`).join(' · ')}</td></tr>` : ''}
   ${buy.length ? `<tr><td style="padding:14px 18px"><h2 style="margin:0 0 4px;font-size:15px;color:#0f172a">להזמין מספקים</h2>
     <p style="margin:0 0 8px;font-size:12px;color:#64748b">מוצרים מרכזיים (A/B) שהמלאי + מה שבדרך לא יחזיק עד שהזמנה חדשה תגיע — לפי ספק. כל מוצר נשאר כאן כל בוקר עד שנפתחת הזמנה או שהמלאי עולה.</p>

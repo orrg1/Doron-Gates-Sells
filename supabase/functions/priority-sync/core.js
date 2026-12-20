@@ -669,14 +669,14 @@ var supplierLeadTimes = ({ purchaseLines = [], poMeta = {}, transitBySupplier = 
     const std = Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0) / v.length);
     const tr = (transitBySupplier[sup] || []).slice().sort((a, b) => a - b);
     const transit = tr.length ? Math.round(quantile(tr, 0.5)) : 0;
-    const median = Math.round(quantile(v, 0.5));
+    const median2 = Math.round(quantile(v, 0.5));
     out[sup] = {
       n: v.length,
-      median,
+      median: median2,
       p80: Math.round(quantile(v, 0.8)),
       std: Math.round(std),
       transit,
-      total: median + transit,
+      total: median2 + transit,
       sentShare: arr.filter((x) => x.fromSent).length / arr.length,
       samples: arr.sort((a, b) => a.d < b.d ? 1 : -1).slice(0, 12)
     };
@@ -1776,6 +1776,8 @@ var debtAging = (data, { today = (/* @__PURE__ */ new Date()).toISOString().slic
       id,
       name: c.n || id,
       bal,
+      ord: Number(c.ord) || 0,
+      doc: Number(c.doc) || 0,
       overdue: Math.round(overdue),
       buckets,
       maxLate,
@@ -1803,6 +1805,165 @@ var debtChanges = (prev = {}, summary = []) => {
   const changed = summary.filter((x) => !prev[x.id] || Math.abs((Number(prev[x.id].bal) || 0) - (Number(x.bal) || 0)) >= 0.5).map((x) => x.id);
   const gone = Object.keys(prev).filter((id) => !now.has(id));
   return { changed, gone };
+};
+var median = (arr) => {
+  if (!arr.length) return null;
+  const a = arr.slice().sort((x, y) => x - y);
+  return a[Math.floor(a.length / 2)];
+};
+var payDelaysOf = (payLog = {}) => {
+  const byCust = {};
+  const all = [];
+  Object.entries(payLog).forEach(([id, list]) => {
+    const lates = (list || []).filter((x) => x.due && x.paid).map((x) => daysBetweenIso(x.due, x.paid));
+    all.push(...lates);
+    if (lates.length) byCust[id] = { median: median(lates), n: lates.length };
+  });
+  return { byCust, global: { median: all.length >= 10 ? median(all) : null, n: all.length } };
+};
+var expectedCollections = (aging, delays = { byCust: {}, global: {} }, { today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10) } = {}) => {
+  const months = {};
+  const addDays2 = (iso2, n) => new Date(Date.parse(iso2 + "T00:00:00Z") + n * DAY).toISOString().slice(0, 10);
+  (aging?.customers || []).forEach((c) => {
+    const own = delays.byCust?.[c.id];
+    const lag = own && own.n >= 2 ? Math.max(0, own.median) : Math.max(0, delays.global?.median || 0);
+    c.items.forEach((it) => {
+      if (!(it.open > 0)) return;
+      let when = addDays2(it.due || today, lag);
+      if (when < today) when = today;
+      const m = when.slice(0, 7);
+      months[m] = (months[m] || 0) + it.open;
+    });
+  });
+  return Object.keys(months).sort().map((m) => ({ m, value: Math.round(months[m]) }));
+};
+var paidSince = (prevItems = [], nowItems = [], today) => {
+  const now = new Set(nowItems.map((x) => x.iv));
+  return prevItems.filter((x) => x.iv && (Number(x.s) || 0) > 0 && !now.has(x.iv)).map((x) => ({ iv: x.iv, due: x.due || x.d || "", paid: today, s: x.s }));
+};
+
+// src/core/tasks.js
+var shortIls = (v) => {
+  const a = Math.abs(v || 0);
+  return a >= 1e6 ? `\u20AA${(v / 1e6).toFixed(1)}M` : a >= 1e3 ? `\u20AA${Math.round(v / 1e3)}K` : `\u20AA${Math.round(v || 0)}`;
+};
+var buildTasks = (d, { done = {}, today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), notes = {} } = {}) => {
+  if (!d) return { tasks: [], hidden: 0 };
+  const out = [];
+  const add = (t) => out.push(t);
+  (d.debts?.holds || []).forEach((c) => add({
+    key: `hold:${c.id}`,
+    kind: "hold",
+    value: c.overdue + c.ord + c.doc,
+    cust: c.id,
+    title: c.name,
+    sub: `\u05D7\u05D5\u05D1 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8 ${shortIls(c.overdue)} (${c.maxLate} \u05D9\u05DE\u05D9\u05DD) \xB7 ${[c.ord ? `\u05D4\u05D6\u05DE\u05E0\u05D4 \u05E4\u05EA\u05D5\u05D7\u05D4 ${shortIls(c.ord)}` : "", c.doc ? `\u05EA\u05E2\u05D5\u05D3\u05D5\u05EA \u05DE\u05E9\u05DC\u05D5\u05D7 \u05E9\u05DC\u05D0 \u05D7\u05D5\u05D9\u05D1\u05D5 ${shortIls(c.doc)}` : ""].filter(Boolean).join(" \xB7 ")}`
+  }));
+  (d.debts?.followDue || []).forEach((c) => add({
+    key: `collect:${c.id}`,
+    kind: "collect",
+    value: c.overdue || c.bal,
+    cust: c.id,
+    title: c.name,
+    sub: `${c.follow < today ? `\u05D4\u05D9\u05D4 \u05D0\u05DE\u05D5\u05E8 \u05DC\u05D7\u05D6\u05D5\u05E8 ${c.follow.slice(8, 10)}/${c.follow.slice(5, 7)} \xB7 ` : "\u05DC\u05D7\u05D6\u05D5\u05E8 \u05D4\u05D9\u05D5\u05DD \xB7 "}${c.note || `\u05D7\u05D5\u05D1 ${shortIls(c.bal)}`}`
+  }));
+  (d.debts?.chase || []).forEach((c) => add({
+    key: `collect:${c.id}`,
+    kind: "collect",
+    value: c.overdue,
+    cust: c.id,
+    title: c.name,
+    sub: `\u05D1\u05D0\u05D9\u05D7\u05D5\u05E8 ${shortIls(c.overdue)} \xB7 ${c.maxLate} \u05D9\u05DE\u05D9\u05DD \xB7 \u05D0\u05D9\u05DF \u05EA\u05D0\u05E8\u05D9\u05DA \u05DE\u05E2\u05E7\u05D1`
+  }));
+  (d.toOrder || []).forEach((s) => add({
+    key: `order:${s.name}`,
+    kind: "order",
+    value: s.value || 0,
+    view: "schedule",
+    title: s.name,
+    sub: `${s.n} \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD${s.now ? ` \xB7 ${s.now} \u05D3\u05D7\u05D5\u05E4\u05D9\u05DD` : ""}${s.value ? ` \xB7 \u2248 ${shortIls(s.value)}` : ""}`
+  }));
+  if (d.toMakeUrgent || d.toMakeNow) add({
+    key: "make",
+    kind: "make",
+    value: 0,
+    view: "suppliers",
+    title: "\u05D9\u05D9\u05E6\u05D5\u05E8 \u05E2\u05E6\u05DE\u05D9",
+    sub: `${d.toMakeUrgent ?? d.toMakeNow} \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05D3\u05D7\u05D5\u05E4\u05D9\u05DD \u05DE\u05EA\u05D5\u05DA ${d.toMake}`
+  });
+  (d.overview?.inTransit || []).filter((x) => x.stageIdx === 2 && !x.delivery?.booked).forEach((x) => add({
+    key: `book:${x.id}`,
+    kind: "receive",
+    value: 0,
+    view: "shipments",
+    title: `\u05DC\u05EA\u05D0\u05DD \u05D4\u05D5\u05D1\u05DC\u05D4 \u2014 ${x.sup || ""}`,
+    sub: `${x.cont || x.file || ""} \u05D1\u05E0\u05DE\u05DC`
+  }));
+  (d.overview?.inTransit || []).filter((x) => x.stageIdx < 2 && x.days != null && x.days <= 7).forEach((x) => add({
+    key: `arr:${x.id}`,
+    kind: "receive",
+    value: 0,
+    view: "shipments",
+    title: `\u05DE\u05D2\u05D9\u05E2 \u05D4\u05E9\u05D1\u05D5\u05E2 \u2014 ${x.sup || ""}`,
+    sub: `${x.cont || x.file || ""} \xB7 ${x.days <= 0 ? "\u05D4\u05D9\u05D5\u05DD" : `\u05D1\u05E2\u05D5\u05D3 ${x.days} \u05D9\u05DE\u05D9\u05DD`}`
+  }));
+  (d.lateShips || []).forEach((x) => add({
+    key: `mship:${x.id}`,
+    kind: "receive",
+    value: 0,
+    view: "shipments",
+    title: `\u05DE\u05E9\u05DC\u05D5\u05D7 \u05D9\u05D3\u05E0\u05D9 \u05E9\u05E2\u05D1\u05E8 \u05DE\u05D5\u05E2\u05D3\u05D5 \u2014 ${x.sup || ""}`,
+    sub: `${x.carrier || ""} ${x.track || ""} \xB7 \u05D4\u05D9\u05D4 \u05D0\u05DE\u05D5\u05E8 \u05DC\u05D4\u05D2\u05D9\u05E2 \u05DC\u05E4\u05E0\u05D9 ${x.days} \u05D9\u05DE\u05D9\u05DD`
+  }));
+  (d.latePOs || []).forEach((s) => add({
+    key: `late:${s.name}`,
+    kind: "late",
+    value: s.value || 0,
+    view: "orders",
+    title: s.name,
+    sub: `${s.lines} \u05E9\u05D5\u05E8\u05D5\u05EA \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8 \xB7 \u05E2\u05D3 ${s.maxDays} \u05D9\u05DE\u05D9\u05DD${s.est ? " (\u05DE\u05E9\u05D5\u05E2\u05E8)" : ""}`
+  }));
+  (d.poIssues?.inactive || []).forEach((x) => add({
+    key: `inact:${x.po}|${x.k}`,
+    kind: "check",
+    value: 0,
+    view: "orders",
+    title: `\u05DE\u05D5\u05E6\u05E8 \u05DC\u05D0 \u05E4\u05E2\u05D9\u05DC \u05D1\u05D4\u05D6\u05DE\u05E0\u05D4 ${x.po}`,
+    sub: `${x.name || x.k} \xB7 ${x.sup || ""}`
+  }));
+  (d.poIssues?.stale || []).forEach((x) => add({
+    key: `stale:${x.po}|${x.k}`,
+    kind: "check",
+    value: 0,
+    view: "orders",
+    title: `\u05D4\u05D6\u05DE\u05E0\u05D4 \u05EA\u05E7\u05D5\u05E2\u05D4 ${x.po}`,
+    sub: `${x.name || x.k} \xB7 \u05E4\u05EA\u05D5\u05D7\u05D4 ${x.days} \u05D9\u05DE\u05D9\u05DD \u05D1\u05DC\u05D9 \u05DE\u05E9\u05DC\u05D5\u05D7`
+  }));
+  if (d.debts?.ancient?.n) add({
+    key: `ancient:${d.debts.ancient.n}`,
+    kind: "check",
+    value: 0,
+    title: "\u05D7\u05D5\u05D1\u05D5\u05EA \u05D1\u05E0\u05D9 \u05D9\u05D5\u05EA\u05E8 \u05DE\u05E9\u05E0\u05D4",
+    sub: `${d.debts.ancient.n} \u05DC\u05E7\u05D5\u05D7\u05D5\u05EA \xB7 ${shortIls(d.debts.ancient.value)} \u2014 \u05D7\u05D5\u05D1 \u05D0\u05D1\u05D5\u05D3 \u05D0\u05D5 \u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05EA \u05E9\u05DC\u05D0 \u05E0\u05E1\u05D2\u05E8\u05D4 \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9?`,
+    tab: "debts"
+  });
+  (d.priceUps || []).slice(0, 5).forEach((x) => add({
+    key: `price:${x.k}:${x.d}`,
+    kind: "check",
+    value: 0,
+    view: "prices",
+    title: `\u05D4\u05EA\u05D9\u05D9\u05E7\u05E8\u05D5\u05EA \u2014 ${x.name}`,
+    sub: `${x.s || ""} \xB7 ${x.pct != null ? `+${Math.round(x.pct)}%` : ""}`
+  }));
+  const seen = /* @__PURE__ */ new Set();
+  const uniq = out.filter((t) => !seen.has(t.key) && seen.add(t.key));
+  const isOff = (t) => {
+    const x = done[t.key];
+    return !!x && (!x.until || x.until > today);
+  };
+  const rank = { hold: 0, collect: 1, order: 1, late: 2, make: 2, receive: 3, check: 4 };
+  const tasks = uniq.filter((t) => !isOff(t)).sort((a, b) => (b.value || 0) - (a.value || 0) || rank[a.kind] - rank[b.kind]);
+  return { tasks, hidden: uniq.length - tasks.length };
 };
 
 // src/core/procModel.js
@@ -2275,6 +2436,45 @@ var usageFromSnapshots = ({ stockHistory, purchaseLines = [], salesLines = [] } 
   });
   return out;
 };
+var parsePayTerms = (txt) => {
+  const t = String(txt || "").replace(/\s+/g, "");
+  const m = t.match(/^(?:ש|שוטף)\+?(\d{1,3})$/) || t.match(/שוטף\+?(\d{1,3})/);
+  if (m) return { eom: true, days: Number(m[1]) };
+  const n = t.match(/^(?:נטו|net)?\+?(\d{1,3})$/i);
+  if (n) return { eom: false, days: Number(n[1]) };
+  if (/מזומן|מראש|cash/i.test(t)) return { eom: false, days: 0 };
+  return null;
+};
+var termsFor = (sup, { manual = {}, supInfo = {} } = {}) => {
+  const m = manual[sup];
+  if (m) return { dep: Number(m.dep) || 0, base: m.base || "arrival", eom: !!m.eom, days: Number(m.days) || 0, source: "manual" };
+  const p = parsePayTerms(supInfo.bySup?.[sup]?.pay);
+  if (p) return { dep: 0, base: "arrival", eom: p.eom, days: p.days, source: "priority", text: supInfo.bySup[sup].pay };
+  return { dep: 0, base: "arrival", eom: false, days: 0, source: "none" };
+};
+var addDays = (d, n) => new Date(d.getTime() + n * DAY_MS);
+var endOfMonth = (d) => new Date(d.getFullYear(), d.getMonth() + 1, 0);
+var payDateOf = (baseDate, t) => !baseDate ? null : addDays(t.eom ? endOfMonth(baseDate) : baseDate, t.days || 0);
+var orderPayments = (orders = [], { manual = {}, supInfo = {}, today = startOfToday() } = {}) => {
+  const out = [];
+  orders.filter((o) => o.status !== "received" && !o.excluded).forEach((o) => {
+    const v = o.valueILS || 0;
+    if (!(v > 0)) return;
+    const t = termsFor(o.supplier, { manual, supInfo });
+    const arrival = parseFlexDate(o.expectedDate) || (o.expectedEst ? parseFlexDate(o.expectedEst) : null);
+    const estimated = !parseFlexDate(o.expectedDate) && o.expectedSrc !== "ship";
+    const sent = parseFlexDate(o.sentDate) || parseFlexDate(o.orderDate);
+    const dep = t.dep > 0 ? Math.min(100, t.dep) / 100 : 0;
+    if (dep > 0) {
+      if (!sent || sent >= today) out.push({ o, date: sent || today, value: v * dep, kind: "deposit", estimated: !sent, terms: t });
+    }
+    let base = arrival;
+    if (t.base === "departure") base = o.shipRef?.dep ? parseFlexDate(o.shipRef.dep) : arrival ? addDays(arrival, -30) : null;
+    const date = payDateOf(base, t);
+    out.push({ o, date, value: v * (1 - dep), kind: "balance", estimated, terms: t });
+  });
+  return out;
+};
 
 // src/core/digest.js
 var excessOf = (products, marginMonths = 3) => {
@@ -2609,15 +2809,41 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
     // customer debts (Priority's obligo, pulled every night): aging by due date and the most overdue customers
     debts: sets.custDebts ? (() => {
       const a = debtAging(sets.custDebts, { today, limits: app.custCreditLimits || {} });
+      const notes = app.custDebtNotes || {};
+      const lite = (c) => ({ id: c.id, name: c.name, bal: Math.round(c.bal), overdue: c.overdue, maxLate: c.maxLate, oldestDue: c.oldestDue, ord: Math.round(c.ord), doc: Math.round(c.doc) });
+      const delays = payDelaysOf(app.custPayLog || {});
+      const ancientList = a.customers.filter((c) => c.maxLate > 365 && c.overdue > 0);
       return {
         at: a.at,
         total: a.totals.bal,
         overdue: a.totals.overdue,
         buckets: a.totals.buckets,
         overLimit: a.totals.overLimit,
-        top: a.customers.filter((c) => c.maxLate > 60 && c.overdue > 0).slice(0, 10).map((c) => ({ id: c.id, name: c.name, bal: Math.round(c.bal), overdue: c.overdue, maxLate: c.maxLate, oldestDue: c.oldestDue }))
+        top: a.customers.filter((c) => c.maxLate > 60 && c.overdue > 0).slice(0, 10).map(lite),
+        // old debt + an open order / delivery note not invoiced yet → check before releasing more goods
+        holds: a.customers.filter((c) => c.maxLate > 60 && c.overdue > 0 && (c.ord > 0 || c.doc > 0)).map(lite),
+        followDue: a.customers.filter((c) => notes[c.id]?.follow && notes[c.id].follow <= today).map((c) => ({ ...lite(c), follow: notes[c.id].follow, note: notes[c.id].text || "" })),
+        // the biggest overdue debts (30+ days, over ₪5K) with no follow-up date — what to chase next (not the ancient ones)
+        chase: a.customers.filter((c) => c.maxLate > 30 && c.maxLate <= 365 && c.overdue >= 5e3 && !notes[c.id]?.follow).slice(0, 8).map(lite),
+        ancient: { n: ancientList.length, value: Math.round(ancientList.reduce((s2, c) => s2 + c.overdue, 0)) },
+        payDelay: delays.global,
+        cashIn: expectedCollections(a, delays, { today })
       };
     })() : null,
+    // money out: open purchase orders by the supplier's payment terms (the same calculation as the cash-flow chart)
+    cashOut: (() => {
+      const b = {};
+      const cur = today.slice(0, 7);
+      orderPayments(ordersEnriched, { manual: app.procPayTerms || {}, supInfo: app.procSupInfo || {} }).forEach((pm) => {
+        if (!pm.date) return;
+        let m = `${pm.date.getFullYear()}-${String(pm.date.getMonth() + 1).padStart(2, "0")}`;
+        if (m < cur) m = cur;
+        b[m] = (b[m] || 0) + pm.value;
+      });
+      return Object.keys(b).sort().map((m) => ({ m, value: Math.round(b[m]) }));
+    })(),
+    // excess stock, for "who to offer it to" (customer card, the excess view)
+    excessItems: excess.filter((p) => p.onHandExcess > 0).slice(0, 400).map((p) => ({ k: p.sku, name: p.name, qty: Math.round(p.onHandExcess), value: Math.round(p.excessValue || 0), months: Math.round(p.coverMonths || 0) })),
     // open PO lines to look at: half a year old with no shipment, or an item that is inactive in Priority
     poIssues: {
       stale: ordersEnriched.filter((o) => o.stale && !o.excluded).map((o) => ({ po: o.poNumber, sup: o.supplier, k: o.productKey, name: o.productName, qty: o.orderedQty, days: o.ageDays })).sort((a, b) => b.days - a.days),
@@ -2748,8 +2974,11 @@ var isSnoozed = (x, snooze = {}, todayIso) => {
   if (z.untilStock) return !((x.stock ?? 0) > (z.stock ?? 0));
   return false;
 };
-var pickMorningAlerts = (d, state = {}, snooze = {}, { now = Date.now(), ownMadeDays = 14 } = {}) => {
+var pickMorningAlerts = (d, state = {}, snooze = {}, { now = Date.now(), ownMadeDays = 14, todayDone = {} } = {}) => {
   const today = new Date(now).toISOString().slice(0, 10);
+  const prevTasks = new Set(state.taskKeys || []);
+  const taskList = buildTasks(d, { done: todayDone, today }).tasks.filter((t) => t.kind !== "order" && t.kind !== "make");
+  const tasks = taskList.map((t) => ({ ...t, isNew: !prevTasks.has(t.key) }));
   const prev = state.items || {};
   const all = d.alertSource?.stock || [];
   const snoozed = all.filter((x) => isSnoozed(x, snooze, today));
@@ -2775,7 +3004,7 @@ var pickMorningAlerts = (d, state = {}, snooze = {}, { now = Date.now(), ownMade
     (groups[x.supplier || "\u05E1\u05E4\u05E7 \u05DC\u05D0 \u05D9\u05D3\u05D5\u05E2"] ||= []).push(x);
   });
   const bySupplier = Object.entries(groups).map(([name, items2]) => ({ name, items: items2, newCount: items2.filter((x) => x.isNew).length, minCover: Math.min(...items2.map((x) => x.coverDays ?? 999)) })).sort((a, b) => (b.newCount > 0) - (a.newCount > 0) || a.minCover - b.minCover || b.items.length - a.items.length);
-  return { current, buy, make, bySupplier, ownMadeDays, resolved, snoozedCount: snoozed.length, lateShips: d.lateShips || [], nextState: { items, lastSent: state.lastSent || null } };
+  return { current, buy, make, bySupplier, ownMadeDays, resolved, snoozedCount: snoozed.length, lateShips: d.lateShips || [], tasks, nextState: { items, lastSent: state.lastSent || null, taskKeys: taskList.map((t) => t.key) } };
 };
 var renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
   const row = (cells) => `<tr>${cells.map((c) => `<td align="right" style="padding:6px;border-bottom:1px solid #f1f5f9;font-size:13px;vertical-align:top">${c}</td>`).join("")}</tr>`;
@@ -2805,6 +3034,14 @@ var renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
   <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:16px 8px">
   <table width="100%" cellpadding="0" cellspacing="0" style="max-width:660px;width:100%;background:#fff;border-radius:12px;overflow:hidden" dir="rtl">
   <tr><td style="background:#C8322B;color:#fff;padding:14px 18px;font-size:17px;font-weight:bold">\u05EA\u05D6\u05DB\u05D5\u05E8\u05EA \u05D1\u05D5\u05E7\u05E8 \u2014 ${esc(title)}${newCount ? ` <span style="font-size:13px;font-weight:normal">(${newCount} \u05D7\u05D3\u05E9\u05D9\u05DD)</span>` : ""}</td></tr>
+  ${(m.tasks || []).length ? (() => {
+    const KIND = { hold: ["\u05DC\u05D1\u05D3\u05D5\u05E7 \u05DC\u05E4\u05E0\u05D9 \u05E9\u05DE\u05E9\u05D7\u05E8\u05E8\u05D9\u05DD \u05E1\u05D7\u05D5\u05E8\u05D4", "#C8322B"], collect: ["\u05DC\u05D2\u05D1\u05D5\u05EA", "#C8322B"], receive: ["\u05DC\u05E7\u05D1\u05DC", "#2E8B57"], late: ["\u05D4\u05D6\u05DE\u05E0\u05D4 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8", "#D9822B"], check: ["\u05DC\u05D1\u05D3\u05D5\u05E7", "#64748b"] };
+    const list = m.tasks.slice().sort((a, b) => b.isNew - a.isNew).slice(0, 15);
+    return `<tr><td style="padding:14px 18px"><h2 style="margin:0 0 4px;font-size:15px;color:#0f172a">\u05DE\u05E9\u05D9\u05DE\u05D5\u05EA \u05D4\u05D9\u05D5\u05DD (${m.tasks.length})</h2>
+    <p style="margin:0 0 8px;font-size:12px;color:#64748b">\u05DE\u05DB\u05DC \u05D4\u05DE\u05E2\u05E8\u05DB\u05EA \u2014 \u05DC\u05E4\u05D9 \u05DB\u05DE\u05D4 \u05DB\u05E1\u05E3 \u05E2\u05DC \u05D4\u05DB\u05E3. \u05D1\u05D0\u05EA\u05E8, \u05D1"\u05D4\u05D9\u05D5\u05DD \u05E9\u05DC\u05D9", \u05D0\u05E4\u05E9\u05E8 \u05DC\u05E1\u05DE\u05DF "\u05D8\u05D5\u05E4\u05DC" \u05D0\u05D5 "\u05D3\u05D7\u05D4".</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${list.map((t) => row([`<span style="color:${KIND[t.kind]?.[1] || "#64748b"};font-size:11px;font-weight:bold">${esc(KIND[t.kind]?.[0] || "")}</span>${t.isNew ? ' <span style="background:#C8322B;color:#fff;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:bold">\u05D7\u05D3\u05E9</span>' : ""}<br><b>${esc(t.title)}</b><br><span style="color:#64748b;font-size:12px">${esc(t.sub)}</span>`])).join("")}</table>
+    ${m.tasks.length > list.length ? `<p style="margin:6px 0 0;font-size:12px;color:#64748b">\u05D5\u05E2\u05D5\u05D3 ${m.tasks.length - list.length} \u05D1\u05D0\u05EA\u05E8</p>` : ""}</td></tr>`;
+  })() : ""}
   ${m.resolved.length ? `<tr><td style="padding:12px 18px;background:#f0fdf4;font-size:13px;color:#166534"><b>\u05D8\u05D5\u05E4\u05DC\u05D5 \u05DE\u05D0\u05D6 \u05D0\u05EA\u05DE\u05D5\u05DC:</b> ${m.resolved.map((r) => `${esc(r.name)} \u2014 ${esc(r.why)}`).join(" \xB7 ")}</td></tr>` : ""}
   ${buy.length ? `<tr><td style="padding:14px 18px"><h2 style="margin:0 0 4px;font-size:15px;color:#0f172a">\u05DC\u05D4\u05D6\u05DE\u05D9\u05DF \u05DE\u05E1\u05E4\u05E7\u05D9\u05DD</h2>
     <p style="margin:0 0 8px;font-size:12px;color:#64748b">\u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05DE\u05E8\u05DB\u05D6\u05D9\u05D9\u05DD (A/B) \u05E9\u05D4\u05DE\u05DC\u05D0\u05D9 + \u05DE\u05D4 \u05E9\u05D1\u05D3\u05E8\u05DA \u05DC\u05D0 \u05D9\u05D7\u05D6\u05D9\u05E7 \u05E2\u05D3 \u05E9\u05D4\u05D6\u05DE\u05E0\u05D4 \u05D7\u05D3\u05E9\u05D4 \u05EA\u05D2\u05D9\u05E2 \u2014 \u05DC\u05E4\u05D9 \u05E1\u05E4\u05E7. \u05DB\u05DC \u05DE\u05D5\u05E6\u05E8 \u05E0\u05E9\u05D0\u05E8 \u05DB\u05D0\u05DF \u05DB\u05DC \u05D1\u05D5\u05E7\u05E8 \u05E2\u05D3 \u05E9\u05E0\u05E4\u05EA\u05D7\u05EA \u05D4\u05D6\u05DE\u05E0\u05D4 \u05D0\u05D5 \u05E9\u05D4\u05DE\u05DC\u05D0\u05D9 \u05E2\u05D5\u05DC\u05D4.</p>
@@ -2872,6 +3109,7 @@ export {
   isoDaysAgo,
   mergeShipmentFile,
   monthWindows,
+  paidSince,
   parseShipments,
   partOfStep,
   pickAlerts,
