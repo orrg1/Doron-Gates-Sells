@@ -138,7 +138,7 @@ export default function DebtsPage({ isDarkMode, idbGet }) {
               </div>
             ))}
           </div>
-          <p className={`text-[11px] mt-3 ${muted}`}>הסכומים לפי החשבוניות הפתוחות בפריוריטי. זיכויים ותשלומים שלא הותאמו לחשבונית מופיעים כשורה בסכום שלילי, ולכן סכום הגיול יכול להיות שונה מעט מיתרת הכרטסת.</p>
+          <p className={`text-[11px] mt-3 ${muted}`}>לפי החשבוניות הפתוחות בפריוריטי. זיכויים ותשלומים שלא הותאמו לחשבונית מקוזזים מהחשבוניות הוותיקות ביותר של אותו לקוח (כמו בכרטסת), כך שהגיול מראה מה באמת עוד חייבים.</p>
         </div>
         <div className={`${box} p-5`}>
           <p className={`font-bold text-sm ${strong}`}>צפי גבייה לפי חודש</p>
@@ -210,8 +210,8 @@ export default function DebtsPage({ isDarkMode, idbGet }) {
                               <tbody>{c.items.map((it, i) => (
                                 <tr key={i} className={`border-t ${dark ? 'border-slate-700' : 'border-slate-200'}`}>
                                   <td className="px-2 py-1 font-mono">{it.iv || '—'}</td><td className="px-2 py-1">{it.t || ''}</td><td className="px-2 py-1">{dmy(it.d)}</td><td className="px-2 py-1">{dmy(it.due)}</td>
-                                  <td className={`px-2 py-1 tabular-nums ${it.s < 0 ? (dark ? 'text-emerald-300' : 'text-emerald-700') : ''}`}>{ils(it.s)}</td>
-                                  <td className="px-2 py-1">{it.late > 0 && it.s > 0 ? <span className="font-semibold" style={{ color: BUCKET_COLOR[it.late > 90 ? 'over90' : it.late > 60 ? 'd90' : it.late > 30 ? 'd60' : 'd30'] }}>{it.late} ימים</span> : <span className={muted}>{it.late < 0 ? `בעוד ${-it.late} ימים` : '—'}</span>}</td>
+                                  <td className={`px-2 py-1 tabular-nums ${it.s < 0 ? (dark ? 'text-emerald-300' : 'text-emerald-700') : ''}`}>{ils(it.s)}{it.s > 0 && it.open < it.s ? <span className={`block text-[10px] ${muted}`}>נשאר {ils(it.open)} אחרי קיזוז</span> : null}</td>
+                                  <td className="px-2 py-1">{it.late > 0 && it.open > 0 ? <span className="font-semibold" style={{ color: BUCKET_COLOR[it.late > 90 ? 'over90' : it.late > 60 ? 'd90' : it.late > 30 ? 'd60' : 'd30'] }}>{it.late} ימים</span> : <span className={muted}>{it.late < 0 ? `בעוד ${-it.late} ימים` : '—'}</span>}</td>
                                 </tr>
                               ))}</tbody>
                             </table>

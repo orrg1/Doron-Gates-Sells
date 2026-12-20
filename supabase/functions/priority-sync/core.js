@@ -1743,8 +1743,20 @@ var debtAging = (data, { today = (/* @__PURE__ */ new Date()).toISOString().slic
       const late = due ? daysBetweenIso(due, today) : 0;
       return { ...it, due, d: isoDay(it.d), late };
     }).sort((a, b) => (a.due || "").localeCompare(b.due || ""));
+    let credit = -items.reduce((a2, it) => a2 + Math.min(0, Number(it.s) || 0), 0);
     items.forEach((it) => {
-      const s = Number(it.s) || 0;
+      const s0 = Number(it.s) || 0;
+      if (s0 <= 0) {
+        it.open = 0;
+        return;
+      }
+      const take = Math.min(credit, s0);
+      credit -= take;
+      it.open = Math.round((s0 - take) * 100) / 100;
+    });
+    if (credit > 0) buckets.notDue -= credit;
+    items.forEach((it) => {
+      const s = it.open;
       buckets[bucketOf(it.late)] += s;
       if (it.late > 0 && s > 0) {
         overdue += s;
@@ -1758,6 +1770,7 @@ var debtAging = (data, { today = (/* @__PURE__ */ new Date()).toISOString().slic
       }
     });
     const bal = Number(c.bal) || 0;
+    if (overdue > Math.max(0, bal)) overdue = Math.max(0, bal);
     const limit = Number(limits[id]) || 0;
     const row = {
       id,

@@ -28,8 +28,17 @@ export const debtAging = (data, { today = new Date().toISOString().slice(0, 10),
       const late = due ? daysBetweenIso(due, today) : 0;
       return { ...it, due, d: isoDay(it.d), late };
     }).sort((a, b) => (a.due || '').localeCompare(b.due || ''));
+    // credit notes and payments not matched to an invoice (negative lines) pay off the oldest invoices first —
+    // like the ledger does — so what is "overdue" is what is really still owed
+    let credit = -items.reduce((a2, it) => a2 + Math.min(0, Number(it.s) || 0), 0);
     items.forEach(it => {
-      const s = Number(it.s) || 0;
+      const s0 = Number(it.s) || 0;
+      if (s0 <= 0) { it.open = 0; return; }
+      const take = Math.min(credit, s0); credit -= take; it.open = Math.round((s0 - take) * 100) / 100;
+    });
+    if (credit > 0) buckets.notDue -= credit; // more credit than invoices: a credit balance
+    items.forEach(it => {
+      const s = it.open;
       buckets[bucketOf(it.late)] += s;
       if (it.late > 0 && s > 0) {
         overdue += s; weightedLate += s * it.late;
@@ -40,6 +49,7 @@ export const debtAging = (data, { today = new Date().toISOString().slice(0, 10),
       if (s > 0) { const m = it.late > 0 ? today.slice(0, 7) : (it.due || today).slice(0, 7); byDueMonth[m] = (byDueMonth[m] || 0) + s; }
     });
     const bal = Number(c.bal) || 0;
+    if (overdue > Math.max(0, bal)) overdue = Math.max(0, bal); // never more than the ledger balance
     const limit = Number(limits[id]) || 0;
     const row = { id, name: c.n || id, bal, overdue: Math.round(overdue), buckets, maxLate, oldestDue, avgLate: overdue > 0 ? Math.round(weightedLate / overdue) : 0,
       items, limit, overLimit: limit > 0 && bal > limit ? Math.round(bal - limit) : 0 };
