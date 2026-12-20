@@ -596,3 +596,68 @@ export const forecastAccuracy = (log = {}, actualOf, { currentMonth = new Date()
   const tot = items.reduce((a, p) => ({ abs: a.abs + p.absErr, act: a.act + p.act, plan: a.plan + p.plan }), { abs: 0, act: 0, plan: 0 });
   return { months: byMonth, items, wape: tot.act > 0 ? Math.round(tot.abs / tot.act * 100) : null, biasPct: tot.act > 0 ? Math.round((tot.plan - tot.act) / tot.act * 100) : null, pending: Object.keys(log).filter(m => m >= currentMonth) };
 };
+
+// ─── Who to sell the excess stock to ───
+// For each product in excess: the customers who bought it in the last 2 years and not in the last `quietDays`
+// (they know the product and may need it again). byCustomer: the same, grouped into a calling list.
+export const excessBuyers = (excessRows = [], salesLines = [], { today = new Date().toISOString().slice(0, 10), years = 2, quietDays = 60, cards = {} } = {}) => {
+  const want = new Map(excessRows.map(p => [p.sku, p]));
+  if (!want.size) return { byProduct: {}, byCustomer: [] };
+  const since = new Date(Date.parse(today) - years * 365 * DAY_MS).toISOString().slice(0, 10);
+  const quiet = new Date(Date.parse(today) - quietDays * DAY_MS).toISOString().slice(0, 10);
+  const pairs = {};
+  salesLines.forEach(l => {
+    if (l.x || !l.cid || !want.has(l.k) || l.d < since || !(l.q > 0)) return;
+    const key = l.cid + '|' + l.k;
+    const p = (pairs[key] ||= { cid: String(l.cid), c: l.c, k: l.k, q: 0, v: 0, last: '', times: 0 });
+    p.q += l.q; p.v += l.v || 0; p.times++; if (l.d > p.last) p.last = l.d; if (l.c) p.c = l.c;
+  });
+  const byProduct = {}, cust = {};
+  Object.values(pairs).filter(p => p.last < quiet).forEach(p => {
+    const card = cards[p.cid] || {};
+    if (card.status && card.status !== 'פעיל' && card.status !== '') return; // closed customer cards
+    const row = { ...p, name: card.name || p.c || p.cid, agent: card.agent || '', city: card.city || '' };
+    (byProduct[p.k] ||= []).push(row);
+    const pr = want.get(p.k);
+    const c = (cust[p.cid] ||= { cid: p.cid, name: row.name, agent: row.agent, city: row.city, items: [], value: 0, last: '' });
+    c.items.push({ k: p.k, n: pr.name, hisQ: Math.round(p.q), hisLast: p.last, excessQty: pr.onHandExcess ?? pr.excessQty, unit: pr.unitCost || null });
+    // what is at stake: what he used to buy in a year (capped by the excess), at our cost
+    c.value += Math.min(pr.onHandExcess ?? pr.excessQty ?? 0, p.q / years) * (pr.unitCost || 0);
+    if (p.last > c.last) c.last = p.last;
+  });
+  Object.values(byProduct).forEach(list => list.sort((a, b) => b.q - a.q));
+  const byCustomer = Object.values(cust).map(c => ({ ...c, value: Math.round(c.value), items: c.items.sort((a, b) => b.hisQ * (b.unit || 0) - a.hisQ * (a.unit || 0)) }))
+    .sort((a, b) => b.value - a.value);
+  return { byProduct, byCustomer };
+};
+
+// ─── Price lists to update: the purchase cost went up, the selling price did not follow ───
+// cost: from the supplier invoices (₪, at each invoice's own rate). Now = the last invoice; before = the last invoice
+// at least 6 months earlier. Price: the average selling price per unit in the 90 days before each of those dates
+// (now: the last 90 days). Lost per year = (cost rise − price rise per unit) × units sold in the last 12 months.
+export const priceListCheck = (purchaseHist = {}, salesLines = [], { today = new Date().toISOString().slice(0, 10), names = {}, minCostPct = 5, exclude = new Set() } = {}) => {
+  const sales = {};
+  salesLines.forEach(l => { if (l.x || !l.k || !(l.q > 0) || !(l.v > 0)) return; (sales[l.k] ||= []).push(l); });
+  const avgPrice = (list, from, to) => { let q = 0, v = 0; list.forEach(l => { if (l.d > from && l.d <= to) { q += l.q; v += l.v; } }); return q >= 2 ? { p: v / q, q } : null; };
+  const back = (iso, days) => new Date(Date.parse(iso) - days * DAY_MS).toISOString().slice(0, 10);
+  const out = [];
+  Object.entries(purchaseHist).forEach(([k, pts]) => {
+    if (exclude.has(k) || !pts.length || !sales[k]) return;
+    const now = pts[pts.length - 1];
+    if (now.d < back(today, 365)) return; // not bought in the last year
+    const then = [...pts].reverse().find(x => x.d <= back(now.d, 180));
+    if (!then || !(then.ils > 0)) return;
+    const costPct = (now.ils / then.ils - 1) * 100;
+    const pNow = avgPrice(sales[k], back(today, 90), today), pThen = avgPrice(sales[k], back(then.d, 90), then.d);
+    const q12 = sales[k].reduce((a, l) => a + (l.d > back(today, 365) ? l.q : 0), 0);
+    const marginNow = pNow ? (pNow.p - now.ils) / pNow.p * 100 : null;
+    const row = { k, name: names[k] || now.n || k, sup: now.s, costThen: then.ils, costNow: now.ils, costThenD: then.d, costNowD: now.d, costPct,
+      priceThen: pThen?.p ?? null, priceNow: pNow?.p ?? null, pricePct: pThen && pNow ? (pNow.p / pThen.p - 1) * 100 : null, q12: Math.round(q12),
+      marginNow, marginThen: pThen ? (pThen.p - then.ils) / pThen.p * 100 : null };
+    row.lostYear = pThen && pNow ? Math.round(Math.max(0, (now.ils - then.ils) - (pNow.p - pThen.p)) * q12) : 0;
+    row.belowCost = pNow ? pNow.p < now.ils : false;
+    row.flag = row.belowCost ? 'below' : (costPct >= minCostPct && row.pricePct != null && row.pricePct < costPct - 3) ? 'lag' : null;
+    out.push(row);
+  });
+  return out.filter(r => r.flag).sort((a, b) => (b.belowCost - a.belowCost) || b.lostYear - a.lostYear);
+};

@@ -11,13 +11,14 @@ import { GADISH_KEY, GADISH_DAYS_KEY, MAIN_WH, SECOND_WH, avgDailyBySku, gadishB
 import { loadClothing, dueCount as clothingDueCount } from './clothingModel.js';
 import * as XLSXLib from 'xlsx';
 import { supabase, flushAll, queueDataset, subscribeStatus } from './cloud.js';
-import YearCountPage from './YearCountPage.jsx';
+const YearCountPage = React.lazy(() => import('./YearCountPage.jsx'));
 const DebtsPage = React.lazy(() => import('./DebtsPage.jsx'));
 const CustomerCard = React.lazy(() => import('./CustomerCard.jsx'));
+const GlobalSearch = React.lazy(() => import('./GlobalSearch.jsx'));
 import { debtAging } from './core/debts.js';
 import { buildTasks, TASK_KINDS } from './core/tasks.js';
 import { fetchItemPrices, fetchCustomersByPriceList } from './itemPrices.js';
-import { orderPayments, termsFor, parsePayTerms, supplierReliabilityOf, forecastAccuracy, OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
+import { excessBuyers, priceListCheck, orderPayments, termsFor, parsePayTerms, supplierReliabilityOf, forecastAccuracy, OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
 import { applyCardNames, applyCustomerNames, WALKIN_NAME, activeWatchOff, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups, MANUAL_SHIP_STEPS, SHIP_CARRIERS_MANUAL, guessCarrier, manualTrackUrl, manualToShipments, manualLate } from './core/data.js';
 
 // Excel parsing ships with the site; the CDN copy (loaded later) is only a fallback.
@@ -536,6 +537,8 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
   const [search, setSearch] = useState('');
   const [cityFilter, setCityFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState(''); // '' | active | new | churned | off | walkin
+  const [agentFilter, setAgentFilter] = useState('');
+  const [agentView, setAgentView] = useState(false);
   const [picked, setPicked] = useState(() => new Set()); // customer numbers picked for "לא במעקב" (churned list)
   const [sortConfig, setSortConfig] = useState({ key:'totalRevenue', direction:'desc' });
   const { sortRows, sortTh } = useTableSort();
@@ -843,6 +846,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
     if (search) data = data.filter(c=>smartMatch(c.name, search) || smartMatch(c.city||'', search) || smartMatch(c.agent||'', search));
     if (cityFilter) data = data.filter(c => (c.city||'') === cityFilter);
     if (statusFilter) data = data.filter(c => c.status === statusFilter);
+    if (agentFilter) data = data.filter(c => (c.agent || 'ללא סוכן') === agentFilter);
     const STATUS_LABEL = { new:'חדש', churned:'נטש', active:'פעיל', walkin:'מזדמן', off:'לא במעקב' };
     const get = sortConfig.key==='status' ? (c => STATUS_LABEL[c.status]||'פעיל') : (c => c[sortConfig.key]);
     const mul = sortConfig.direction==='asc' ? 1 : -1;
@@ -851,13 +855,29 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
       if (va===null || vb===null) return va===vb ? 0 : va===null ? 1 : -1;
       return compareSortKeys(va, vb) * mul;
     });
-  }, [customers, search, cityFilter, statusFilter, sortConfig]);
+  }, [customers, search, cityFilter, statusFilter, agentFilter, sortConfig]);
   const cityOptions = useMemo(() => {
     const m = {}; customers.forEach(c => { if (c.city) m[c.city] = (m[c.city]||0) + 1; });
     return Object.entries(m).sort((a,b) => b[1]-a[1]);
   }, [customers]);
   const hasCards = customers.some(c => c.city || c.since || c.agent);
-  useEffect(() => setCustomerPage(1), [search, sortConfig, customers, statusFilter]);
+  // per agent (from the Priority customer card): customers, sales, debts past due, customers who stopped, due to reorder
+  const agentRows = useMemo(() => {
+    const by = {};
+    const stopBy = {}; stoppedPairs.forEach(p => { stopBy[String(p.cid)] = (stopBy[String(p.cid)] || 0) + 1; });
+    const dueBy = {}; duePairs.forEach(p => { dueBy[String(p.cid)] = (dueBy[String(p.cid)] || 0) + 1; });
+    customers.filter(c => c.status !== 'walkin').forEach(c => {
+      const a = c.agent || 'ללא סוכן'; const id = String(c.customerId || '');
+      const r = (by[a] ||= { agent: a, n: 0, active: 0, churned: 0, rev: 0, overdue: 0, debtors: 0, stopped: 0, due: 0 });
+      r.n++; if (c.status === 'active' || c.status === 'new') r.active++; if (c.status === 'churned') r.churned++;
+      r.rev += c.totalRevenue || 0;
+      const dbt = id ? debtsById[id] : null; if (dbt) { r.overdue += dbt.overdue; r.debtors++; }
+      r.stopped += stopBy[id] ? 1 : 0; r.due += dueBy[id] ? 1 : 0;
+    });
+    return Object.values(by).sort((a, b) => b.rev - a.rev);
+  }, [customers, debtsById, stoppedPairs, duePairs]);
+  const agentOptions = agentRows.map(r => r.agent);
+  useEffect(() => setCustomerPage(1), [search, sortConfig, customers, statusFilter, agentFilter]);
   useEffect(() => setPicked(new Set()), [statusFilter]);
   const customerTotalPages = Math.ceil(filtered.length / customerItemsPerPage) || 1;
   const paginatedCustomers = useMemo(() => filtered.slice((customerPage-1)*customerItemsPerPage, customerPage*customerItemsPerPage), [filtered, customerPage]);
@@ -1312,11 +1332,36 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
             </div>
           </div>
 
+          {agentView && agentRows.length>1 && (
+            <div className={`rounded-2xl border overflow-hidden ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
+              <div className="px-5 pt-4 pb-2"><h3 className={`font-bold ${isDarkMode?'text-white':'text-slate-800'}`}>לפי סוכן</h3><p className={`text-xs ${isDarkMode?'text-slate-400':'text-slate-500'}`}>הסוכן מכרטיס הלקוח בפריוריטי. לחיצה על סוכן מסננת את רשימת הלקוחות שלו. חוב באיחור — מחובות הלקוחות.</p></div>
+              <div className="overflow-x-auto"><table className={`w-full text-sm text-right min-w-[760px] ${isDarkMode?'text-slate-300':'text-slate-600'}`}>
+                <thead className={`text-[11px] ${isDarkMode?'bg-slate-900 text-slate-400':'bg-slate-50 text-slate-500'}`}><tr>{['סוכן','לקוחות','פעילים','נטשו','מכירות בתקופה','חוב באיחור','הפסיקו מוצר','הגיע זמנם להזמין'].map(h=><th key={h} className="px-4 py-2.5">{h}</th>)}</tr></thead>
+                <tbody className={`divide-y ${isDarkMode?'divide-slate-700/50':'divide-slate-100'}`}>{agentRows.map(r => (
+                  <tr key={r.agent} onClick={()=>{ setAgentFilter(agentFilter===r.agent?'':r.agent); }} className={`cursor-pointer ${agentFilter===r.agent?(isDarkMode?'bg-slate-700/40':'bg-pink-50'):(isDarkMode?'hover:bg-slate-700/30':'hover:bg-slate-50')}`}>
+                    <td className={`px-4 py-2.5 font-semibold ${isDarkMode?'text-white':'text-slate-800'}`}>{r.agent}</td><td className="px-4 py-2.5 tabular-nums">{r.n}</td><td className="px-4 py-2.5 tabular-nums">{r.active}</td><td className="px-4 py-2.5 tabular-nums">{r.churned}</td>
+                    <td className="px-4 py-2.5 tabular-nums font-semibold">{formatShort(r.rev)}</td>
+                    <td className={`px-4 py-2.5 tabular-nums ${r.overdue?'text-red-500 font-bold':''}`}>{r.overdue?`${formatShort(r.overdue)} · ${r.debtors} לקוחות`:'—'}</td>
+                    <td className="px-4 py-2.5 tabular-nums">{r.stopped||'—'}</td><td className="px-4 py-2.5 tabular-nums">{r.due||'—'}</td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            </div>
+          )}
           <div className={`rounded-2xl border overflow-hidden ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
             <div className={`px-5 py-4 border-b flex flex-wrap justify-between items-center gap-3 ${isDarkMode?'border-slate-700':'border-slate-100'}`}>
               <h3 className={`font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}><User className="w-4 h-4 text-slate-400"/>לקוחות <span className={`text-xs font-normal px-2 py-0.5 rounded-full ${isDarkMode?'bg-slate-700 text-slate-400':'bg-slate-100 text-slate-500'}`}>{filtered.length.toLocaleString()}</span></h3>
               <div className="flex items-center gap-2">
               {statusSelect(`px-3 py-2 border rounded-xl text-xs ${isDarkMode?'border-slate-700':'bg-slate-50 border-slate-200'}`)}
+              {agentOptions.length>1 && (
+                <select aria-label="סינון לפי סוכן" value={agentFilter} onChange={e=>setAgentFilter(e.target.value)}
+                  style={isDarkMode?{background:'#0f172a',color:'#f1f5f9'}:{}}
+                  className={`px-3 py-2 border rounded-xl text-xs ${isDarkMode?'border-slate-700':'bg-slate-50 border-slate-200'}`}>
+                  <option value="">כל הסוכנים</option>
+                  {agentOptions.map(a => <option key={a} value={a}>{a}</option>)}
+                </select>
+              )}
+              {agentOptions.length>1 && <button type="button" aria-pressed={agentView} onClick={()=>setAgentView(v=>!v)} className={`px-3 py-2 border rounded-xl text-xs font-semibold ${agentView?'bg-slate-900 text-white border-slate-900':(isDarkMode?'border-slate-700 text-slate-300':'bg-slate-50 border-slate-200 text-slate-600')}`}>לפי סוכן</button>}
               {cityOptions.length>0 && (
                 <select aria-label="סינון לפי עיר" value={cityFilter} onChange={e=>setCityFilter(e.target.value)}
                   style={isDarkMode?{background:'#0f172a',color:'#f1f5f9'}:{}}
@@ -2465,7 +2510,7 @@ const containerLinks = (contText) => {
   });
 };
 
-const ProcurementPage = ({ onOpenWarehouses = null, sharedSalesLines = null, cardRequest = null, isVisible = true, onShowPage = null, requestedView = null, onRequestedViewHandled, onOpenSyncCenter, onSalesLinesChange, onCustomersChange, salesData: salesDataRaw, suppliersData = [], onOpenSupplierAnalytics, isDarkMode, apiKey, costMap, setCostMap, currencyMap, setCurrencyMap, exchangeRates, jumpTo, onJumpToSales, excludeCurrentMonth, otherSources = [] }) => {
+const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWarehouses = null, sharedSalesLines = null, cardRequest = null, isVisible = true, onShowPage = null, requestedView = null, onRequestedViewHandled, onOpenSyncCenter, onSalesLinesChange, onCustomersChange, salesData: salesDataRaw, suppliersData = [], onOpenSupplierAnalytics, isDarkMode, apiKey, costMap, setCostMap, currencyMap, setCurrencyMap, exchangeRates, jumpTo, onJumpToSales, excludeCurrentMonth, otherSources = [] }) => {
   const [stockMap, setStockMap] = useState(() => { try { return JSON.parse(localStorage.getItem('procurementStock')||'{}'); } catch { return {}; } });
   // SKU → product name, captured from the inventory file. Needed so items
   // that are in stock but never appear in sales can still be shown by name
@@ -5758,6 +5803,69 @@ const renderProductRow = (p) => {
       </div>
     );
   };
+  // who to sell the excess to: customers who bought it in the last 2 years and not in the last 60 days
+  const excessWho = useMemo(() => excessBuyers(excessData, salesLines, { cards: customerCards }), [excessData, salesLines, customerCards]);
+  const [excessTab, setExcessTab] = useState('products');
+  const [excessOpenSku, setExcessOpenSku] = useState(null);
+  const exportExcessCalls = () => {
+    if (!window.XLSX) return;
+    const aoa = [['לקוח','מס׳ לקוח','סוכן','עיר','מוצר','מק"ט','הוא קנה (שנתיים)','קנה לאחרונה','עודף במלאי'],
+      ...excessWho.byCustomer.flatMap(c => c.items.map(it => [c.name, c.cid, c.agent, c.city, it.n, it.k, it.hisQ, it.hisLast, it.excessQty]))];
+    const wb = window.XLSX.utils.book_new(); const ws = window.XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = [{wch:28},{wch:10},{wch:14},{wch:12},{wch:36},{wch:14},{wch:12},{wch:12},{wch:10}];
+    if (!wb.Workbook) wb.Workbook = {}; wb.Workbook.Views = [{ RTL: true }];
+    window.XLSX.utils.book_append_sheet(wb, ws, 'למי להציע'); window.XLSX.writeFile(wb, `מלאי_עודף_למי_להציע_${new Date().toISOString().slice(0,10)}.xlsx`);
+  };
+  // price lists to update (cost went up, selling price did not follow) — "רווחיות ומחירונים"
+  const priceCheckRows = useMemo(() => priceListCheck(purchasePriceHistory(purchaseLines.filter(l => !inactiveSet.has(l.k))), salesLines, { names: nameMap, exclude: inactiveSet }), [purchaseLines, salesLines, nameMap, inactiveSet]);
+  const [marginFilter, setMarginFilter] = useState('all');
+  const renderMargin = () => {
+    const muted = isDarkMode?'text-slate-400':'text-slate-500', strong = isDarkMode?'text-slate-100':'text-slate-800';
+    const box = `rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200'}`;
+    const rows = priceCheckRows.filter(r => marginFilter === 'all' || r.flag === marginFilter);
+    const lost = priceCheckRows.reduce((a, r) => a + (r.lostYear || 0), 0);
+    const pct = (v) => v == null ? '—' : <span dir="ltr">{v > 0 ? '+' : ''}{Math.round(v)}%</span>;
+    return (
+      <div className="space-y-4 animate-in fade-in duration-300">
+        <div className={`${box} p-5`}>
+          <p className={`font-bold ${strong}`}>מחירונים לעדכן — העלות עלתה, מחיר המכירה לא</p>
+          <p className={`text-xs mt-1 ${muted}`}>לכל מוצר שנמכר ונקנה בשנה האחרונה: מחיר הקנייה בחשבונית הספק האחרונה מול זו שלפני חצי שנה לפחות (בשקלים, בשער של כל חשבונית), ומחיר המכירה הממוצע ליחידה ב-90 הימים שלפני כל אחת מהן (היום: 90 הימים האחרונים). <b>נשחק בשנה</b> = (עליית העלות פחות עליית המחיר, ליחידה) × הכמות שנמכרה ב-12 החודשים האחרונים. הרווח הוא גולמי מול מחיר הספק — בלי הובלה, מכס ושחרור.</p>
+          <div className="flex flex-wrap gap-6 mt-3">
+            <div><p className={`text-xs ${muted}`}>מוצרים שהמחיר שלהם לא עודכן</p><p className={`text-2xl font-bold ${strong}`}>{priceCheckRows.filter(r=>r.flag==='lag').length}</p></div>
+            <div><p className={`text-xs ${muted}`}>נמכרים מתחת לעלות</p><p className="text-2xl font-bold text-red-500">{priceCheckRows.filter(r=>r.belowCost).length}</p></div>
+            <div><p className={`text-xs ${muted}`}>נשחק בשנה (הערכה)</p><p className={`text-2xl font-bold ${strong}`}>{formatShort(lost)}</p></div>
+          </div>
+        </div>
+        <div className={`${box} overflow-hidden`}>
+          <div className="p-3 flex gap-1">
+            {[['all','הכל'],['below','מתחת לעלות'],['lag','המחיר לא עודכן']].map(([k,l]) => <button key={k} type="button" aria-pressed={marginFilter===k} onClick={()=>setMarginFilter(k)} className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${marginFilter===k?'bg-slate-900 text-white border-slate-900':(isDarkMode?'border-slate-600 text-slate-300':'border-slate-200 text-slate-600')}`}>{l}</button>)}
+          </div>
+          <div className="overflow-x-auto max-h-[600px] overflow-y-auto">
+            <table className={`w-full text-sm text-right min-w-[980px] ${isDarkMode?'text-slate-300':'text-slate-600'}`}>
+              <thead className={`text-[11px] font-semibold sticky top-0 ${isDarkMode?'bg-slate-900 text-slate-400':'bg-slate-100 text-slate-500'}`}>
+                <tr>{['מוצר','ספק','עלות אז → עכשיו','שינוי עלות','מחיר מכירה אז → עכשיו','שינוי מחיר','רווח גולמי אז → עכשיו','נמכר ב-12 ח׳','נשחק בשנה'].map(h => <th key={h} className="px-3 py-2.5">{h}</th>)}</tr>
+              </thead>
+              <tbody className={`divide-y ${isDarkMode?'divide-slate-700/50':'divide-slate-100'}`}>
+                {rows.map(r => (
+                  <tr key={r.k} onClick={()=>{ const p = productsAll.find(x=>x.sku===r.k); if (p) setDrawerKey(p.key); }} className={`cursor-pointer ${isDarkMode?'hover:bg-slate-700/30':'hover:bg-slate-50'}`}>
+                    <td className="px-3 py-2"><p className={`font-medium truncate max-w-[240px] ${strong}`}>{r.name}</p><p className={`text-[11px] font-mono ${muted}`}>{r.k}</p>{r.belowCost && <span className="text-[10px] font-bold text-red-500">נמכר מתחת לעלות</span>}</td>
+                    <td className="px-3 py-2 text-xs">{r.sup || '—'}</td>
+                    <td className="px-3 py-2 text-xs tabular-nums">{formatCurrency(r.costThen)} → <b>{formatCurrency(r.costNow)}</b><span className={`block text-[10px] ${muted}`}>{isoToDisplay(r.costThenD)} → {isoToDisplay(r.costNowD)}</span></td>
+                    <td className="px-3 py-2 text-xs font-bold text-red-500">{pct(r.costPct)}</td>
+                    <td className="px-3 py-2 text-xs tabular-nums">{r.priceThen!=null?formatCurrency(r.priceThen):'—'} → <b>{r.priceNow!=null?formatCurrency(r.priceNow):'—'}</b></td>
+                    <td className="px-3 py-2 text-xs font-semibold">{pct(r.pricePct)}</td>
+                    <td className="px-3 py-2 text-xs">{r.marginThen!=null?`${Math.round(r.marginThen)}%`:'—'} → <b className={r.marginNow!=null&&r.marginNow<r.marginThen-3?'text-red-500':''}>{r.marginNow!=null?`${Math.round(r.marginNow)}%`:'—'}</b></td>
+                    <td className="px-3 py-2 text-xs tabular-nums">{r.q12.toLocaleString()}</td>
+                    <td className={`px-3 py-2 tabular-nums font-bold ${strong}`}>{r.lostYear ? formatShort(r.lostYear) : '—'}</td>
+                  </tr>
+                ))}
+                {!rows.length && <tr><td colSpan={9} className={`px-4 py-12 text-center ${muted}`}>אין מוצרים כאלה</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    );
+  };
   const renderExcess = () => {
     const muted = isDarkMode?'text-slate-400':'text-slate-500';
     const strong = isDarkMode?'text-slate-100':'text-slate-800';
@@ -5796,9 +5904,41 @@ const renderProductRow = (p) => {
           <div className={`${box} p-5 space-y-2`}><p className={`text-sm font-bold mb-1 ${strong}`}>לפי ספק</p>{bar(excessSummary.bySup)}</div>
           <div className={`${box} p-5 space-y-2`}><p className={`text-sm font-bold mb-1 ${strong}`}>לפי משפחה</p>{bar(excessSummary.byFam)}</div>
         </div>
-        <div className={`${box} overflow-hidden`}>
+        <div className="flex gap-1">
+          {[['products', `מוצרים בעודף (${rows.length})`], ['who', `למי להציע (${excessWho.byCustomer.length} לקוחות)`]].map(([k,l]) => (
+            <button key={k} type="button" aria-pressed={excessTab===k} onClick={()=>setExcessTab(k)} className={`px-3 py-1.5 rounded-lg text-sm font-semibold ${excessTab===k?'bg-slate-900 text-white':(isDarkMode?'text-slate-300 hover:bg-slate-700':'text-slate-600 hover:bg-slate-100')}`}>{l}</button>
+          ))}
+        </div>
+        {excessTab === 'who' && (
+          <div className={`${box} overflow-hidden`}>
+            <div className="p-4 flex flex-wrap items-start gap-3">
+              <p className={`text-xs flex-1 min-w-[260px] ${muted}`}>לקוחות שקנו מוצרים שיש מהם עודף — ב-24 החודשים האחרונים, ולא ב-60 הימים האחרונים. הם מכירים את המוצר ואולי צריכים שוב. ממוינים לפי <b>פוטנציאל</b>: מה שהם קונים בשנה מהמוצרים האלה (עד גובה העודף), במחיר הקנייה שלנו.</p>
+              <button type="button" onClick={exportExcessCalls} disabled={!excessWho.byCustomer.length} className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40">רשימת טלפונים — Excel</button>
+            </div>
+            <div className="overflow-x-auto max-h-[560px] overflow-y-auto">
+              <table className={`w-full text-sm text-right min-w-[760px] ${isDarkMode?'text-slate-300':'text-slate-600'}`}>
+                <thead className={`text-[11px] font-semibold sticky top-0 ${isDarkMode?'bg-slate-900 text-slate-400':'bg-slate-100 text-slate-500'}`}>
+                  <tr>{['לקוח','סוכן','מוצרים בעודף שקנה','קנה לאחרונה','פוטנציאל'].map(h => <th key={h} className="px-4 py-2.5">{h}</th>)}</tr>
+                </thead>
+                <tbody className={`divide-y ${isDarkMode?'divide-slate-700/50':'divide-slate-100'}`}>
+                  {excessWho.byCustomer.slice(0, 200).map(c => (
+                    <tr key={c.cid}>
+                      <td className="px-4 py-2.5"><button type="button" onClick={()=>onOpenCustomer?.(c.cid)} className={`font-medium hover:underline text-right ${strong}`}>{c.name}</button><p className={`text-[11px] ${muted}`}>{c.cid}{c.city ? ` · ${c.city}` : ''}</p></td>
+                      <td className="px-4 py-2.5 text-xs">{c.agent || '—'}</td>
+                      <td className="px-4 py-2.5 text-xs">{c.items.slice(0, 3).map(it => <span key={it.k} className="block truncate max-w-[320px]">{it.n} <span className={muted}>(קנה {it.hisQ})</span></span>)}{c.items.length > 3 && <span className={muted}>ועוד {c.items.length - 3}</span>}</td>
+                      <td className="px-4 py-2.5 text-xs">{isoToDisplay(c.last)}</td>
+                      <td className={`px-4 py-2.5 tabular-nums font-bold ${strong}`}>{c.value ? formatShort(c.value) : '—'}</td>
+                    </tr>
+                  ))}
+                  {!excessWho.byCustomer.length && <tr><td colSpan={5} className={`px-4 py-12 text-center ${muted}`}>אין לקוחות כאלה</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+        {excessTab === 'products' && <div className={`${box} overflow-hidden`}>
           <div className="overflow-x-auto max-h-[560px] overflow-y-auto">
-            <table className={`w-full text-sm text-right min-w-[860px] ${isDarkMode?'text-slate-300':'text-slate-600'}`}>
+            <table className={`w-full text-sm text-right min-w-[960px] ${isDarkMode?'text-slate-300':'text-slate-600'}`}>
               <thead className={`text-[11px] font-semibold sticky top-0 z-10 ${isDarkMode?'bg-slate-900 text-slate-400':'bg-slate-100 text-slate-500'}`}>
                 <tr>
                   {sortTh('excess','name','מוצר',{className:'px-4 py-2.5'})}
@@ -5810,11 +5950,12 @@ const renderProductRow = (p) => {
                   {sortTh('excess','excessQty','עודף',{className:'px-4 py-2.5',firstDir:'desc'})}
                   {sortTh('excess','excessValue','שווי עודף',{className:'px-4 py-2.5',firstDir:'desc'})}
                   {sortTh('excess','poExcess','הזמנה מיותרת',{className:'px-4 py-2.5',firstDir:'desc'})}
+                  <th className="px-4 py-2.5">למי להציע</th>
                 </tr>
               </thead>
               <tbody className={`divide-y ${isDarkMode?'divide-slate-700/50':'divide-slate-100'}`}>
-                {rows.map(p => (
-                  <tr key={p.key} onClick={()=>setDrawerKey(p.key)} className={`cursor-pointer ${isDarkMode?'hover:bg-slate-700/30':'hover:bg-slate-50'}`}>
+                {rows.map(p => (<React.Fragment key={p.key}>
+                  <tr onClick={()=>setDrawerKey(p.key)} className={`cursor-pointer ${isDarkMode?'hover:bg-slate-700/30':'hover:bg-slate-50'}`}>
                     <td className="px-4 py-2.5"><p className={`font-medium truncate max-w-[240px] ${strong}`} title={p.name}>{p.name}</p><p className={`text-[11px] font-mono ${muted}`}>{p.sku}</p></td>
                     <td className="px-4 py-2.5 text-xs">{p.supplier || '—'}</td>
                     <td className="px-4 py-2.5 tabular-nums">{p.currentStock.toLocaleString()}</td>
@@ -5824,13 +5965,19 @@ const renderProductRow = (p) => {
                     <td className="px-4 py-2.5 tabular-nums font-semibold">{p.excessQty.toLocaleString()}</td>
                     <td className={`px-4 py-2.5 tabular-nums font-bold ${strong}`}>{p.excessValue!=null ? formatShort(p.excessValue) : '—'}</td>
                     <td className="px-4 py-2.5">{p.poExcess > 0 ? <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${procChipCls('watch',isDarkMode)}`}>{p.poExcess.toLocaleString()} יח׳ — לשקול לדחות/לבטל</span> : <span className={muted}>—</span>}</td>
+                    <td className="px-4 py-2.5">{(excessWho.byProduct[p.sku]||[]).length ? <button type="button" onClick={e=>{ e.stopPropagation(); setExcessOpenSku(excessOpenSku===p.sku?null:p.sku); }} className={`text-xs font-semibold underline ${isDarkMode?'text-blue-300':'text-blue-700'}`}>{excessWho.byProduct[p.sku].length} לקוחות</button> : <span className={`text-xs ${muted}`}>—</span>}</td>
                   </tr>
+                  {excessOpenSku===p.sku && <tr><td colSpan={10} className={`px-6 py-3 ${isDarkMode?'bg-slate-900/40':'bg-slate-50'}`}>
+                    <p className={`text-xs mb-1 ${muted}`}>קנו את המוצר בשנתיים האחרונות ולא ב-60 הימים האחרונים:</p>
+                    <div className="flex flex-wrap gap-2">{(excessWho.byProduct[p.sku]||[]).slice(0, 15).map(c => <button key={c.cid} type="button" onClick={()=>onOpenCustomer?.(c.cid)} className={`text-xs px-2 py-1 rounded-lg border ${isDarkMode?'border-slate-600 text-slate-200':'border-slate-200 text-slate-700 bg-white'} hover:underline`}>{c.name} · קנה {Math.round(c.q)} · אחרון {isoToDisplay(c.last)}</button>)}</div>
+                  </td></tr>}
+                </React.Fragment>
                 ))}
-                {!rows.length && <tr><td colSpan={9} className={`px-4 py-12 text-center ${muted}`}>אין מלאי עודף לפי ההגדרות</td></tr>}
+                {!rows.length && <tr><td colSpan={10} className={`px-4 py-12 text-center ${muted}`}>אין מלאי עודף לפי ההגדרות</td></tr>}
               </tbody>
             </table>
           </div>
-        </div>
+        </div>}
       </div>
     );
   };
@@ -6839,7 +6986,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
             const groups = [
               ['החלטות', [['suppliers','ספקים',null], ['products','כל המוצרים',null], ['schedule','לוח הזמנות', urgentSched>0?{n:urgentSched,k:'now'}:null]]],
               ['מעקב', [['shipments','משלוחים בדרך', shipDelayedCount>0?{n:`${shipDelayedCount} נדחו`,k:'watch'}:(activeShipCount?{n:activeShipCount,k:'muted'}:null)], ['orders','הזמנות פתוחות', lateCount>0?{n:`${lateCount} באיחור`,k:'now'}:(openOrders.length?{n:openOrders.length,k:'muted'}:null)], ['prices','מחירי רכש', priceUp>0?{n:`${priceUp} עליות`,k:'watch'}:null]]],
-              ['ניתוח', [['scorecard','ציון ספקים',null], ['blocked','לא מזמינים', (Object.keys(orderBlock.suppliers).length+Object.keys(orderBlock.products).length)?{n:Object.keys(orderBlock.suppliers).length+Object.values(orderBlock.products).filter(x=>x==='stop').length,k:'muted'}:null], ['whatif','תרחיש',null], ['dead','מלאי תקוע', deadStockData.length?{n:deadStockData.length,k:'muted'}:null], ['stockouts','חוסרים', null], ['accuracy','דיוק התחזית', null], ['excess','מלאי עודף', excessSummary.poCount?{n:`${excessSummary.poCount} עם הזמנה`,k:'watch'}:(excessData.length?{n:excessData.length,k:'muted'}:null)]]],
+              ['ניתוח', [['scorecard','ציון ספקים',null], ['blocked','לא מזמינים', (Object.keys(orderBlock.suppliers).length+Object.keys(orderBlock.products).length)?{n:Object.keys(orderBlock.suppliers).length+Object.values(orderBlock.products).filter(x=>x==='stop').length,k:'muted'}:null], ['whatif','תרחיש',null], ['dead','מלאי תקוע', deadStockData.length?{n:deadStockData.length,k:'muted'}:null], ['stockouts','חוסרים', null], ['accuracy','דיוק התחזית', null], ['margin','מחירונים לעדכן', priceCheckRows.length || null], ['excess','מלאי עודף', excessSummary.poCount?{n:`${excessSummary.poCount} עם הזמנה`,k:'watch'}:(excessData.length?{n:excessData.length,k:'muted'}:null)]]],
             ];
             return groups.map(([gLabel, tabs], gi) => (
               <React.Fragment key={gLabel}>
@@ -7332,6 +7479,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
       {viewMode==='excess' && renderExcess()}
       {viewMode==='stockouts' && renderStockouts()}
       {viewMode==='accuracy' && renderAccuracy()}
+      {viewMode==='margin' && renderMargin()}
       {viewMode==='dead' && (
         <div className="space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-300">
           {/* Config + KPIs */}
@@ -8239,40 +8387,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
   const jumpToVendor = (name) => { setProcurementJumpTo({ vendor:name, ts:Date.now() }); setActiveTab('procurement'); };
   const jumpToSales = (name) => { setActiveTab('sales'); setSalesViewMode('byProduct'); setSearchTerm(name); };
 
-  const [globalQuery, setGlobalQuery] = useState('');
-  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
-  // ─── Global search — searches products (sales) and suppliers at once ───
-  // Global search: products by name OR SKU (from sales + the Priority item list), with stock and supplier,
-  // and suppliers (Priority + the suppliers file). Read when the box opens — the maps live in localStorage.
-  const globalIndex = useMemo(() => {
-    if (!globalSearchOpen) return null;
-    const rd = (k) => { try { return JSON.parse(localStorage.getItem(k) || '{}') || {}; } catch { return {}; } };
-    const names = rd('procurementNames'), stock = rd('procurementStock'), sup = rd('procurementSupplier');
-    const bySku = {}, noSku = new Set();
-    salesData.forEach(d => { if (!d.description) return; if (d.sku) { if (!bySku[d.sku]) bySku[d.sku] = d.description; } else noSku.add(d.description); });
-    Object.entries(names).forEach(([k, n]) => { if (n && !bySku[k]) bySku[k] = n; });
-    const products = [...Object.entries(bySku).map(([sku, name]) => ({ sku, name, stock: stock[sku] ?? null, supplier: sup[sku] || '' })),
-      ...[...noSku].map(name => ({ sku: '', name, stock: null, supplier: '' }))];
-    const suppliers = [...new Set([...Object.values(sup), ...suppliersData.map(d => d.supplier)].filter(Boolean))];
-    return { products, suppliers };
-  }, [globalSearchOpen, salesData, suppliersData]);
-  const globalSearchResults = useMemo(() => {
-    const q = globalQuery.trim();
-    if (q.length < 2 || !globalIndex) return { products: [], suppliers: [] };
-    const ql = q.toLowerCase();
-    const hits = globalIndex.products.filter(p => smartMatch(p.name, q) || smartMatch(p.sku, q));
-    // exact SKU / name first, then active before inactive, then by name
-    hits.sort((a, b) => ((b.sku.toLowerCase() === ql || b.name.toLowerCase() === ql) - (a.sku.toLowerCase() === ql || a.name.toLowerCase() === ql))
-      || (inactiveSetApp.has(a.sku) - inactiveSetApp.has(b.sku)) || a.name.localeCompare(b.name, 'he'));
-    return { products: hits.slice(0, 8), more: Math.max(0, hits.length - 8), suppliers: globalIndex.suppliers.filter(n => smartMatch(n, q)).slice(0, 5) };
-  }, [globalQuery, globalIndex, inactiveSetApp]);
-  const inactiveNamesApp = useMemo(() => { const s = new Set(); if (inactiveSetApp.size) salesData.forEach(d => { if (d.description && inactiveSetApp.has(d.sku)) s.add(d.description); }); return s; }, [salesData, inactiveSetApp]);
-  useEffect(() => {
-    if (!globalSearchOpen) return;
-    const close = (e) => { if (!e.target.closest('[data-global-search]')) setGlobalSearchOpen(false); };
-    document.addEventListener('click', close);
-    return () => document.removeEventListener('click', close);
-  }, [globalSearchOpen]);
+  // the global search lives in GlobalSearch.jsx (products, customers, suppliers, POs, shipments, invoices)
 
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
@@ -9491,61 +9606,10 @@ const App = ({ access = { full: true, areas: [] } }) => {
           </div>
           <div className="flex items-center gap-2">
             {/* Global search — across products (sales) and suppliers */}
-            {full && <div className="relative hidden md:block" data-global-search>
-              <Search className={`absolute right-3 top-2.5 w-3.5 h-3.5 ${isDarkMode?'text-slate-500':'text-slate-400'}`}/>
-              <input type="text" value={globalQuery}
-                onChange={e=>{setGlobalQuery(e.target.value); setGlobalSearchOpen(true);}}
-                onFocus={()=>setGlobalSearchOpen(true)}
-                onKeyDown={e=>{ if (e.key==='Enter' && globalQuery.trim().length>=2) { const r = globalSearchResults.products; jumpToProcurement(r.length===1 ? (r[0].sku || r[0].name) : globalQuery.trim()); setGlobalSearchOpen(false); setGlobalQuery(''); } if (e.key==='Escape') setGlobalSearchOpen(false); }}
-                aria-label="חיפוש מוצר, מק״ט או ספק"
-                placeholder="חיפוש מוצר / מק״ט / ספק..."
-                className={`pr-9 pl-3 py-2 border rounded-xl text-xs w-64 focus:outline-none focus:ring-2 focus:ring-blue-500 ${isDarkMode?'bg-slate-800 border-slate-700 text-white placeholder-slate-500':'bg-slate-50 border-slate-200'}`}/>
-              {globalSearchOpen && globalQuery.trim().length>=2 && (
-                <div className={`absolute left-0 top-full mt-1.5 w-96 max-h-[70vh] overflow-y-auto rounded-xl shadow-2xl border p-2 z-50 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200'}`}>
-                  {globalSearchResults.products.length===0 && globalSearchResults.suppliers.length===0 ? (
-                    <p className={`text-xs text-center py-3 ${isDarkMode?'text-slate-500':'text-slate-400'}`}>לא נמצאו תוצאות</p>
-                  ) : (
-                    <>
-                      {globalSearchResults.products.length>0 && (
-                        <div className="mb-2">
-                          <p className={`text-[10px] font-bold px-2 mb-1 ${isDarkMode?'text-slate-500':'text-slate-400'}`}>מוצרים — לחיצה פותחת את המוצר ברכש</p>
-                          {globalSearchResults.products.map(p => {
-                            const go = () => { jumpToProcurement(p.sku || p.name); setGlobalSearchOpen(false); setGlobalQuery(''); };
-                            return (
-                              <div key={p.sku || p.name} className={`flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs ${isDarkMode?'hover:bg-slate-700/50':'hover:bg-slate-50'}`}>
-                                <button type="button" onClick={go} className="flex-1 min-w-0 text-right">
-                                  <span className={`block truncate font-medium ${isDarkMode?'text-slate-200':'text-slate-700'}`}>{p.name}{inactiveSetApp.has(p.sku) && <InactiveBadge isDarkMode={isDarkMode}/>}</span>
-                                  <span className={`block truncate text-[10px] ${isDarkMode?'text-slate-500':'text-slate-400'}`}>
-                                    {[p.sku && `מק״ט ${p.sku}`, p.stock != null && `מלאי ${Number(p.stock).toLocaleString('en-US')}`, p.supplier].filter(Boolean).join(' · ')}
-                                  </span>
-                                </button>
-                                <button type="button" onClick={()=>{jumpToSales(p.name); setGlobalSearchOpen(false); setGlobalQuery('');}} className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${isDarkMode?'bg-blue-500/20 text-blue-300':'bg-blue-50 text-blue-700'}`}>מכירות</button>
-                                <button type="button" onClick={go} className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${isDarkMode?'bg-orange-500/20 text-orange-300':'bg-orange-50 text-orange-700'}`}>רכש</button>
-                              </div>
-                            );
-                          })}
-                          {globalSearchResults.more > 0 && <p className={`text-[10px] px-2 pt-1 ${isDarkMode?'text-slate-500':'text-slate-400'}`}>ועוד {globalSearchResults.more} — Enter מציג את כולם ברכש</p>}
-                        </div>
-                      )}
-                      {globalSearchResults.suppliers.length>0 && (
-                        <div>
-                          <p className={`text-[10px] font-bold px-2 mb-1 ${isDarkMode?'text-slate-500':'text-slate-400'}`}>ספקים</p>
-                          {globalSearchResults.suppliers.map(name => (
-                            <div key={name} className={`flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs ${isDarkMode?'hover:bg-slate-700/50 text-slate-200':'hover:bg-slate-50 text-slate-700'}`}>
-                              <button type="button" onClick={()=>{ jumpToVendor(name); setGlobalSearchOpen(false); setGlobalQuery(''); }} className="flex-1 min-w-0 flex items-center gap-2 text-right">
-                                <Truck className="w-3 h-3 shrink-0 opacity-50"/>
-                                <span className="flex-1 truncate">{name}</span>
-                              </button>
-                              <button type="button" onClick={()=>{ jumpToVendor(name); setGlobalSearchOpen(false); setGlobalQuery(''); }} className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${isDarkMode?'bg-orange-500/20 text-orange-300':'bg-orange-50 text-orange-700'}`}>מוצרי הספק</button>
-                              <button type="button" onClick={()=>{setActiveTab('suppliers'); setSelectedSupplier(name); setGlobalSearchOpen(false); setGlobalQuery('');}} className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${isDarkMode?'bg-blue-500/20 text-blue-300':'bg-blue-50 text-blue-700'}`}>ניתוח</button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              )}
+            {full && <div className="hidden md:block w-80 lg:w-96" data-global-search>
+              <React.Suspense fallback={null}><GlobalSearch isDarkMode={isDarkMode} salesLines={procSalesLines} customers={priorityCustomers} idbGet={idbGet}
+                onProduct={(sku)=>jumpToProcurement(sku)} onCustomer={setCustCardId}
+                onProc={(view, id)=>{ if (view==='suppliers') jumpToVendor(id); else { setProcView(view); setActiveTab('procurement'); } }}/></React.Suspense>
             </div>}
             {/* Quick date filters (the overview and stock count use their own fixed periods) */}
             {full && availableDates.length>0 && activeTab!=='overview' && activeTab!=='warehouses' && activeTab!=='stockcount' && activeTab!=='yearcount' && activeTab!=='clothing' && (
@@ -9662,13 +9726,13 @@ const App = ({ access = { full: true, areas: [] } }) => {
           {/* Procurement Planning */}
           {(activeTab==='procurement' || procMounted) && (
             <div style={activeTab==='procurement' ? undefined : { display:'none' }}>
-            <ProcurementPageMemo onOpenWarehouses={openWarehouses} sharedSalesLines={procSalesLinesRaw} cardRequest={cardReq} isVisible={activeTab==='procurement'} onShowPage={()=>setActiveTab('procurement')} requestedView={procView} onRequestedViewHandled={()=>setProcView(null)} onOpenSyncCenter={requestPrioritySync} onSalesLinesChange={setProcSalesLines} onCustomersChange={setPriorityCustomers} salesData={salesFileData} suppliersData={suppliersData} onOpenSupplierAnalytics={()=>setActiveTab('suppliers')} isDarkMode={isDarkMode} apiKey={apiKey} costMap={costMap} setCostMap={setCostMap} currencyMap={currencyMap} setCurrencyMap={setCurrencyMap} exchangeRates={exchangeRates} jumpTo={procurementJumpTo} onJumpToSales={jumpToSales} excludeCurrentMonth={excludeCurrentMonth} otherSources={otherSources} />
+            <ProcurementPageMemo onOpenCustomer={setCustCardId} customerCards={priorityCustomers} onOpenWarehouses={openWarehouses} sharedSalesLines={procSalesLinesRaw} cardRequest={cardReq} isVisible={activeTab==='procurement'} onShowPage={()=>setActiveTab('procurement')} requestedView={procView} onRequestedViewHandled={()=>setProcView(null)} onOpenSyncCenter={requestPrioritySync} onSalesLinesChange={setProcSalesLines} onCustomersChange={setPriorityCustomers} salesData={salesFileData} suppliersData={suppliersData} onOpenSupplierAnalytics={()=>setActiveTab('suppliers')} isDarkMode={isDarkMode} apiKey={apiKey} costMap={costMap} setCostMap={setCostMap} currencyMap={currencyMap} setCurrencyMap={setCurrencyMap} exchangeRates={exchangeRates} jumpTo={procurementJumpTo} onJumpToSales={jumpToSales} excludeCurrentMonth={excludeCurrentMonth} otherSources={otherSources} />
             </div>
           )}
 
           {/* Summary */}
           {activeTab==='stockcount' && <StockCountPage isDarkMode={isDarkMode}/>}
-          {activeTab==='yearcount' && <YearCountPage isDarkMode={isDarkMode} full={full} idbGet={idbGet}/>}
+          {activeTab==='yearcount' && <React.Suspense fallback={<div className="py-20 text-center"><Loader2 className="w-7 h-7 animate-spin inline"/></div>}><YearCountPage isDarkMode={isDarkMode} full={full} idbGet={idbGet}/></React.Suspense>}
           {activeTab==='debts' && full && <React.Suspense fallback={<div className="py-20 text-center"><Loader2 className="w-7 h-7 animate-spin inline"/></div>}><DebtsPage isDarkMode={isDarkMode} idbGet={idbGet} onOpenCustomer={setCustCardId}/></React.Suspense>}
           {custCardId && full && <React.Suspense fallback={null}><CustomerCard id={custCardId} onClose={()=>setCustCardId(null)} isDarkMode={isDarkMode} salesLines={procSalesLines} customers={priorityCustomers} stoppedPairs={stoppedPairs} idbGet={idbGet}
             onOpenProduct={(sku)=>{ setCustCardId(null); openProductCard(sku); }} onOpenDebts={()=>{ setCustCardId(null); setActiveTab('debts'); }}/></React.Suspense>}
