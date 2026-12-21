@@ -6,7 +6,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { X, TrendingDown, Package, AlertTriangle, Phone, Mail, MessageCircle, Bell, BellOff, Printer, FileSpreadsheet, Plus, Users, Activity } from 'lucide-react';
 import { supabase } from './cloud.js';
 import { debtAging, payDelaysOf } from './core/debts.js';
-import { CREDIT_POLICIES, DEFAULT_TAGS, linesByCustomer, healthScore, priceIndex, customerPrices, customerCredits, creditShareAll, dueProducts, similarBuys, payTrend } from './core/customers.js';
+import { CREDIT_POLICIES, DEFAULT_TAGS, linesByCustomer, healthScore, priceIndex, customerPrices, customerCredits, creditShareAll, dueProducts, similarBuys, payTrend, markSuggestions } from './core/customers.js';
 
 const ils = (v) => '₪' + Math.round(v || 0).toLocaleString('he-IL');
 const ils2 = (v) => '₪' + (Math.round((v || 0) * 100) / 100).toLocaleString('he-IL', { minimumFractionDigits: Math.abs(v) < 100 ? 2 : 0, maximumFractionDigits: Math.abs(v) < 100 ? 2 : 0 });
@@ -150,10 +150,7 @@ export default function CustomerCard({ id, onClose, isDarkMode, salesLines = [],
   const note = notes[id] || {};
 
   // suggested marks — the person approves
-  const suggestions = [];
-  if (debt?.pay && debt.pay.n >= 3 && debt.pay.median > 30 && curPolicy === 'normal') suggestions.push({ kind: 'policy', p: 'cash', why: `משלם בממוצע ${debt.pay.median} ימים אחרי הפירעון` });
-  if (debt && debt.maxLate > 365 && debt.overdue > 0 && !['legal', 'lost'].includes(curPolicy)) suggestions.push({ kind: 'policy', p: 'lost', why: `חוב בן ${debt.maxLate} ימים` });
-  if (debt?.pay && debt.pay.n >= 4 && debt.pay.median <= 3 && !(pol.tags || []).includes('ontime')) suggestions.push({ kind: 'tag', t: 'ontime', why: `משלם בזמן (${debt.pay.n} חשבוניות)` });
+  const suggestions = markSuggestions({ debt: debt ? { maxLate: debt.maxLate, overdue: debt.overdue } : null, pay: debt?.pay || null, pol });
 
   // ── printable pages ──
   const printPage = (title, body) => {

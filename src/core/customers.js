@@ -161,3 +161,13 @@ export const payTrend = (payLog = []) => {
   payLog.filter(x => x.due && x.paid).forEach(x => { const m = x.paid.slice(0, 7); (by[m] ||= []).push(daysBetween(x.due, x.paid)); });
   return Object.keys(by).sort().map(m => ({ m, late: median(by[m]), n: by[m].length }));
 };
+
+// ─── Suggested marks (the person approves): from the debt and the learned payment delays ───
+// debt: { maxLate, overdue } (debtAging row) · pay: { median, n } (payDelaysOf) · pol: the current custPolicy entry
+export const markSuggestions = ({ debt = null, pay = null, pol = {} } = {}) => {
+  const cur = pol.policy || 'normal', tags = pol.tags || [], out = [];
+  if (pay && pay.n >= 3 && pay.median > 30 && cur === 'normal') out.push({ kind: 'policy', p: 'cash', why: `משלם בממוצע ${pay.median} ימים אחרי הפירעון` });
+  if (debt && debt.maxLate > 365 && debt.overdue > 0 && !['legal', 'lost'].includes(cur)) out.push({ kind: 'policy', p: 'lost', why: `חוב בן ${debt.maxLate} ימים` });
+  if (pay && pay.n >= 4 && pay.median <= 3 && !tags.includes('ontime')) out.push({ kind: 'tag', t: 'ontime', why: `משלם בזמן (${pay.n} חשבוניות)` });
+  return out;
+};
