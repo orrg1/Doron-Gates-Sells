@@ -6,6 +6,7 @@ import { mergeLinesIntoMonthly, detectOutliers, saleLineId, supplierLeadTimes, m
 import { gadishBringList } from './warehouse.js';
 import { debtAging, DEBT_BUCKETS, payDelaysOf, expectedCollections } from './debts.js';
 import { buildTasks } from './tasks.js';
+import { skipDebtSet, noCreditSet, isVip, linesByCustomer, healthScore, CREDIT_POLICIES } from './customers.js';
 import { orderPayments, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './procModel.js';
 
 // Items that sell but whose stock + incoming is well beyond the plan's need.
@@ -243,7 +244,8 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
     },
     lateShips,
     // customer debts (Priority's obligo, pulled every night): aging by due date and the most overdue customers
-    debts: sets.custDebts ? (() => { const a = debtAging(sets.custDebts, { today, limits: app.custCreditLimits || {} });
+    debts: sets.custDebts ? (() => { const a = debtAging(sets.custDebts, { today, limits: app.custCreditLimits || {}, skip: skipDebtSet(app.custPolicy || {}) });
+      a.customers = a.customers.filter(c => !c.skipped);
       const notes = app.custDebtNotes || {};
       const lite = (c) => ({ id: c.id, name: c.name, bal: Math.round(c.bal), overdue: c.overdue, maxLate: c.maxLate, oldestDue: c.oldestDue, ord: Math.round(c.ord), doc: Math.round(c.doc) });
       const delays = payDelaysOf(app.custPayLog || {});
@@ -256,7 +258,35 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
         // the biggest overdue debts (30+ days, over ₪5K) with no follow-up date — what to chase next (not the ancient ones)
         chase: a.customers.filter(c => c.maxLate > 30 && c.maxLate <= 365 && c.overdue >= 5000 && !notes[c.id]?.follow).slice(0, 8).map(lite),
         ancient: { n: ancientList.length, value: Math.round(ancientList.reduce((s2, c) => s2 + c.overdue, 0)) },
-        payDelay: delays.global, cashIn: expectedCollections(a, delays, { today }) }; })() : null,
+        payDelay: delays.global, cashIn: expectedCollections(a, delays, { today }), skipped: a.totals.skipped }; })() : null,
+    // customer policy / watch events of the last 2 days: a customer on "stop credit" / "cash first" who got goods,
+    // and what watched customers did (bought, paid, crossed the credit limit)
+    custEvents: (() => {
+      const pol = app.custPolicy || {}, watch = app.custWatch || {};
+      const ids = new Set([...Object.keys(watch), ...Object.entries(pol).filter(([, p]) => p?.policy === 'stop' || p?.policy === 'cash').map(([id]) => id)]);
+      if (!ids.size) return [];
+      const from = new Date(Date.parse(today) - 2 * 86400000).toISOString().slice(0, 10);
+      const ev = []; const byInv = {};
+      salesLines.forEach(l => { const id = String(l.cid || ''); if (!ids.has(id) || l.d < from || !((l.v || 0) > 0)) return; const x = (byInv[id + '|' + l.inv] ||= { cid: id, name: l.c, inv: l.inv, d: l.d, v: 0 }); x.v += l.v; });
+      Object.values(byInv).forEach(x => {
+        const p = pol[x.cid]?.policy;
+        if (p === 'stop' || p === 'cash') ev.push({ kind: 'policy', policy: p, ...x });
+        else if (watch[x.cid]?.buy) ev.push({ kind: 'buy', ...x });
+      });
+      const log = app.custPayLog || {};
+      Object.keys(watch).filter(id => watch[id]?.pay).forEach(id => (log[id] || []).filter(e => e.paid >= from).forEach(e => ev.push({ kind: 'paid', cid: id, inv: e.iv, d: e.paid, v: e.s })));
+      const debtsC = sets.custDebts?.customers || {}, limits = app.custCreditLimits || {};
+      Object.keys(watch).filter(id => watch[id]?.limit && limits[id] && (debtsC[id]?.bal || 0) > limits[id]).forEach(id => ev.push({ kind: 'limit', cid: id, name: debtsC[id].n, v: Math.round(debtsC[id].bal - limits[id]), d: today, inv: '' }));
+      ev.forEach(e => { if (!e.name) e.name = debtsC[e.cid]?.n || e.cid; e.policyLabel = CREDIT_POLICIES.find(p => p.id === e.policy)?.label || ''; });
+      return ev;
+    })(),
+    // VIP / strategic customers whose health dropped
+    vipIssues: (() => {
+      const pol = app.custPolicy || {}; const vips = Object.keys(pol).filter(id => isVip(pol[id]));
+      if (!vips.length) return [];
+      const set = new Set(vips); const by = linesByCustomer(salesLines.filter(l => set.has(String(l.cid))));
+      return vips.map(id => { const h = healthScore(by[id] || [], { today, payLog: (app.custPayLog || {})[id] || [] }); return h && h.score < 60 ? { cid: id, name: (by[id] || [])[0]?.c || id, score: h.score, why: h.reasons[0]?.t || '' } : null; }).filter(Boolean);
+    })(),
     // money out: open purchase orders by the supplier's payment terms (the same calculation as the cash-flow chart)
     cashOut: (() => { const b = {}; const cur = today.slice(0, 7);
       orderPayments(ordersEnriched, { manual: app.procPayTerms || {}, supInfo: app.procSupInfo || {} }).forEach(pm => {
@@ -444,7 +474,7 @@ export const renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
   <table width="100%" cellpadding="0" cellspacing="0" style="max-width:660px;width:100%;background:#fff;border-radius:12px;overflow:hidden" dir="rtl">
   <tr><td style="background:#C8322B;color:#fff;padding:14px 18px;font-size:17px;font-weight:bold">תזכורת בוקר — ${esc(title)}${newCount ? ` <span style="font-size:13px;font-weight:normal">(${newCount} חדשים)</span>` : ''}</td></tr>
   ${(m.tasks || []).length ? (() => {
-    const KIND = { hold: ['לבדוק לפני שמשחררים סחורה', '#C8322B'], collect: ['לגבות', '#C8322B'], receive: ['לקבל', '#2E8B57'], late: ['הזמנה באיחור', '#D9822B'], check: ['לבדוק', '#64748b'] };
+    const KIND = { policy: ['מדיניות לקוח', '#C8322B'], watch: ['מעקב לקוח', '#2E8B57'], vip: ['לקוח VIP', '#D9822B'], hold: ['לבדוק לפני שמשחררים סחורה', '#C8322B'], collect: ['לגבות', '#C8322B'], receive: ['לקבל', '#2E8B57'], late: ['הזמנה באיחור', '#D9822B'], check: ['לבדוק', '#64748b'] };
     const list = m.tasks.slice().sort((a, b) => (b.isNew - a.isNew)).slice(0, 15);
     return `<tr><td style="padding:14px 18px"><h2 style="margin:0 0 4px;font-size:15px;color:#0f172a">משימות היום (${m.tasks.length})</h2>
     <p style="margin:0 0 8px;font-size:12px;color:#64748b">מכל המערכת — לפי כמה כסף על הכף. באתר, ב"היום שלי", אפשר לסמן "טופל" או "דחה".</p>

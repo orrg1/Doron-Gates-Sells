@@ -669,14 +669,14 @@ var supplierLeadTimes = ({ purchaseLines = [], poMeta = {}, transitBySupplier = 
     const std = Math.sqrt(v.reduce((a, b) => a + (b - mean) ** 2, 0) / v.length);
     const tr = (transitBySupplier[sup] || []).slice().sort((a, b) => a - b);
     const transit = tr.length ? Math.round(quantile(tr, 0.5)) : 0;
-    const median2 = Math.round(quantile(v, 0.5));
+    const median3 = Math.round(quantile(v, 0.5));
     out[sup] = {
       n: v.length,
-      median: median2,
+      median: median3,
       p80: Math.round(quantile(v, 0.8)),
       std: Math.round(std),
       transit,
-      total: median2 + transit,
+      total: median3 + transit,
       sentShare: arr.filter((x) => x.fromSent).length / arr.length,
       samples: arr.sort((a, b) => a.d < b.d ? 1 : -1).slice(0, 12)
     };
@@ -1245,7 +1245,9 @@ async function pullCustomers(forms, query, { since = null, priceLists = false } 
     pay: pick(f, ["PAYDES"]),
     type: pick(f, ["CTYPENAME"]),
     zone: pick(f, ["ZONEDES"]),
-    credit: pick(f, ["MAX_CREDIT"])
+    credit: pick(f, ["MAX_CREDIT"]),
+    phone: pick(f, ["PHONE"]),
+    email: pick(f, ["EMAIL"])
   };
   if (since && !cols.created) return { customers: {}, partial: true, skipped: "\u05DC\u05E7\u05D5\u05D7\u05D5\u05EA \u05D7\u05D3\u05E9\u05D9\u05DD: \u05D0\u05D9\u05DF \u05E9\u05D3\u05D4 \u05EA\u05D0\u05E8\u05D9\u05DA \u05E4\u05EA\u05D9\u05D7\u05D4 \u05D1\u05DB\u05E8\u05D8\u05D9\u05E1 \u05DC\u05E7\u05D5\u05D7 \u2014 \u05DE\u05EA\u05E2\u05D3\u05DB\u05E0\u05D9\u05DD \u05E8\u05E7 \u05D1\u05E1\u05E0\u05DB\u05E8\u05D5\u05DF \u05D4\u05E9\u05D1\u05D5\u05E2\u05D9" };
   const plSub = priceLists ? Object.keys(d.subforms || {}).find((n) => /^CUSTPLIST/.test(n)) : null;
@@ -1731,9 +1733,9 @@ var DAY = 864e5;
 var isoDay = (s) => s ? String(s).slice(0, 10) : "";
 var daysBetweenIso = (a, b) => Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / DAY);
 var bucketOf = (late) => DEBT_BUCKETS.find((b) => late >= b.min && late <= b.max)?.id || "notDue";
-var debtAging = (data, { today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), limits = {} } = {}) => {
+var debtAging = (data, { today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), limits = {}, skip = null } = {}) => {
   const customers = [];
-  const totals = { bal: 0, overdue: 0, items: 0, buckets: Object.fromEntries(DEBT_BUCKETS.map((b) => [b.id, 0])), overLimit: 0 };
+  const totals = { bal: 0, overdue: 0, items: 0, buckets: Object.fromEntries(DEBT_BUCKETS.map((b) => [b.id, 0])), overLimit: 0, skipped: { n: 0, bal: 0, overdue: 0 } };
   const byDueMonth = {};
   Object.entries(data?.customers || {}).forEach(([id, c]) => {
     const buckets = Object.fromEntries(DEBT_BUCKETS.map((b) => [b.id, 0]));
@@ -1764,7 +1766,7 @@ var debtAging = (data, { today = (/* @__PURE__ */ new Date()).toISOString().slic
         if (it.late > maxLate) maxLate = it.late;
         if (!oldestDue || it.due < oldestDue) oldestDue = it.due;
       }
-      if (s > 0) {
+      if (s > 0 && !(skip && skip.has(id))) {
         const m = it.late > 0 ? today.slice(0, 7) : (it.due || today).slice(0, 7);
         byDueMonth[m] = (byDueMonth[m] || 0) + s;
       }
@@ -1788,6 +1790,13 @@ var debtAging = (data, { today = (/* @__PURE__ */ new Date()).toISOString().slic
       overLimit: limit > 0 && bal > limit ? Math.round(bal - limit) : 0
     };
     customers.push(row);
+    if (skip && skip.has(id)) {
+      row.skipped = true;
+      totals.skipped.n++;
+      totals.skipped.bal += bal;
+      totals.skipped.overdue += overdue;
+      return;
+    }
     totals.bal += bal;
     totals.overdue += overdue;
     totals.items += items.length;
@@ -1851,6 +1860,25 @@ var buildTasks = (d, { done = {}, today = (/* @__PURE__ */ new Date()).toISOStri
   if (!d) return { tasks: [], hidden: 0 };
   const out = [];
   const add = (t) => out.push(t);
+  (d.custEvents || []).forEach((e) => {
+    if (e.kind === "policy") add({
+      key: `pol:${e.cid}:${e.inv}`,
+      kind: "policy",
+      value: e.v,
+      cust: e.cid,
+      title: e.name,
+      sub: `${e.policyLabel} \u2014 \u05D9\u05E6\u05D0\u05D4 \u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05EA ${e.inv} (${shortIls(e.v)})${e.policy === "cash" ? " \xB7 \u05DC\u05D5\u05D5\u05D3\u05D0 \u05E9\u05D4\u05EA\u05E7\u05D1\u05DC \u05EA\u05E9\u05DC\u05D5\u05DD" : " \xB7 \u05DC\u05D1\u05D3\u05D5\u05E7 \u05DC\u05DE\u05D4"}`
+    });
+    else add({
+      key: `watch:${e.kind}:${e.cid}:${e.inv || e.d}`,
+      kind: "watch",
+      value: 0,
+      cust: e.cid,
+      title: e.name,
+      sub: e.kind === "buy" ? `\u05E7\u05E0\u05D4 \u2014 \u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05EA ${e.inv} (${shortIls(e.v)})` : e.kind === "paid" ? `\u05E9\u05D9\u05DC\u05DD \u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05EA ${e.inv} (${shortIls(e.v)})` : `\u05E2\u05D1\u05E8 \u05D0\u05EA \u05EA\u05E7\u05E8\u05EA \u05D4\u05D0\u05E9\u05E8\u05D0\u05D9 \u05D1-${shortIls(e.v)}`
+    });
+  });
+  (d.vipIssues || []).forEach((c) => add({ key: `vip:${c.cid}:${c.score}`, kind: "vip", value: 0, cust: c.cid, title: c.name, sub: `\u05E6\u05D9\u05D5\u05DF \u05D1\u05E8\u05D9\u05D0\u05D5\u05EA ${c.score} \xB7 ${c.why}` }));
   (d.debts?.holds || []).forEach((c) => add({
     key: `hold:${c.id}`,
     kind: "hold",
@@ -1961,9 +1989,88 @@ var buildTasks = (d, { done = {}, today = (/* @__PURE__ */ new Date()).toISOStri
     const x = done[t.key];
     return !!x && (!x.until || x.until > today);
   };
-  const rank = { hold: 0, collect: 1, order: 1, late: 2, make: 2, receive: 3, check: 4 };
+  const rank = { policy: 0, hold: 0, collect: 1, order: 1, vip: 2, late: 2, make: 2, watch: 3, receive: 3, check: 4 };
   const tasks = uniq.filter((t) => !isOff(t)).sort((a, b) => (b.value || 0) - (a.value || 0) || rank[a.kind] - rank[b.kind]);
   return { tasks, hidden: uniq.length - tasks.length };
+};
+
+// src/core/customers.js
+var DAY2 = 864e5;
+var back = (today, days) => new Date(Date.parse(today) - days * DAY2).toISOString().slice(0, 10);
+var median2 = (a) => {
+  if (!a.length) return null;
+  const s = a.slice().sort((x, y) => x - y);
+  return s[Math.floor(s.length / 2)];
+};
+var daysBetween2 = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / DAY2);
+var CREDIT_POLICIES = [
+  { id: "normal", label: "\u05E8\u05D2\u05D9\u05DC", tone: "muted" },
+  { id: "cash", label: "\u05DE\u05D6\u05D5\u05DE\u05DF \u05DE\u05E8\u05D0\u05E9", tone: "watch" },
+  { id: "stop", label: "\u05E2\u05E6\u05D9\u05E8\u05EA \u05D0\u05E9\u05E8\u05D0\u05D9", tone: "now" },
+  { id: "legal", label: "\u05D1\u05EA\u05D1\u05D9\u05E2\u05D4", tone: "now" },
+  { id: "lost", label: "\u05D7\u05D5\u05D1 \u05D0\u05D1\u05D5\u05D3", tone: "muted" }
+];
+var skipDebtSet = (pol = {}) => new Set(Object.entries(pol).filter(([, p]) => p?.policy === "legal" || p?.policy === "lost").map(([id]) => id));
+var isVip = (p) => !!(p?.tags || []).some((t) => t === "vip" || t === "strategic");
+var linesByCustomer = (lines = []) => {
+  const by = {};
+  lines.forEach((l) => {
+    if (!l.x && l.cid) (by[String(l.cid)] ||= []).push(l);
+  });
+  return by;
+};
+var healthScore = (lines = [], { today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), payLog = [], debt = null } = {}) => {
+  const sales = lines.filter((l) => (l.v || 0) > 0);
+  const invDates = [...new Set(sales.map((l) => l.d))].sort();
+  if (invDates.filter((d) => d >= back(today, 730)).length < 4) return null;
+  const sum = (from, to) => sales.reduce((a, l) => a + (l.d > from && l.d <= to ? l.v : 0), 0);
+  const cnt = (from, to) => new Set(sales.filter((l) => l.d > from && l.d <= to).map((l) => l.inv)).size;
+  const r6 = sum(back(today, 182), today), p6 = sum(back(today, 365), back(today, 182));
+  const f6 = cnt(back(today, 182), today), pf6 = cnt(back(today, 365), back(today, 182));
+  const gaps = [];
+  for (let i = 1; i < invDates.length; i++) gaps.push(daysBetween2(invDates[i - 1], invDates[i]));
+  const gap = median2(gaps.slice(-12)) || 30;
+  const since = daysBetween2(invDates[invDates.length - 1], today);
+  let score = 100;
+  const reasons = [];
+  if (p6 > 0) {
+    const ch = r6 / p6 - 1;
+    if (ch < -0.15) {
+      const pts = Math.min(30, Math.round(-ch * 40));
+      score -= pts;
+      reasons.push({ t: `\u05E7\u05D5\u05E0\u05D4 ${Math.round(-ch * 100)}% \u05E4\u05D7\u05D5\u05EA \u05DE\u05D1\u05D7\u05E6\u05D9 \u05D4\u05E9\u05E0\u05D4 \u05D4\u05E7\u05D5\u05D3\u05DE\u05EA`, pts });
+    } else if (ch > 0.15) reasons.push({ t: `\u05E7\u05D5\u05E0\u05D4 ${Math.round(ch * 100)}% \u05D9\u05D5\u05EA\u05E8 \u05DE\u05D1\u05D7\u05E6\u05D9 \u05D4\u05E9\u05E0\u05D4 \u05D4\u05E7\u05D5\u05D3\u05DE\u05EA`, pts: 0, good: true });
+  } else if (r6 > 0) reasons.push({ t: "\u05D4\u05EA\u05D7\u05D9\u05DC \u05DC\u05E7\u05E0\u05D5\u05EA \u05D1\u05D7\u05E6\u05D9 \u05D4\u05E9\u05E0\u05D4 \u05D4\u05D0\u05D7\u05E8\u05D5\u05E0\u05D4", pts: 0, good: true });
+  if (pf6 >= 3 && f6 < pf6 * 0.7) {
+    const pts = Math.min(15, Math.round((1 - f6 / pf6) * 25));
+    score -= pts;
+    reasons.push({ t: `\u05DE\u05D6\u05DE\u05D9\u05DF \u05E4\u05D7\u05D5\u05EA \u05E4\u05E2\u05DE\u05D9\u05DD (${f6} \u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05D5\u05EA \u05DE\u05D5\u05DC ${pf6})`, pts });
+  }
+  if (since > gap * 2 && since > 45) {
+    const pts = Math.min(30, Math.round((since / gap - 2) * 10) + 10);
+    score -= pts;
+    reasons.push({ t: `\u05DC\u05D0 \u05E7\u05E0\u05D4 ${since} \u05D9\u05DE\u05D9\u05DD \u2014 \u05D1\u05D3\u05E8\u05DA \u05DB\u05DC\u05DC \u05DB\u05DC ${gap}`, pts });
+  }
+  const lates = payLog.filter((x) => x.due && x.paid).map((x) => ({ d: x.paid, late: daysBetween2(x.due, x.paid) })).sort((a, b) => a.d.localeCompare(b.d));
+  if (lates.length >= 4) {
+    const half = Math.floor(lates.length / 2);
+    const before = median2(lates.slice(0, half).map((x) => x.late)), recent = median2(lates.slice(half).map((x) => x.late));
+    if (recent > before + 10) {
+      const pts = Math.min(20, Math.round((recent - before) / 3));
+      score -= pts;
+      reasons.push({ t: `\u05DE\u05D0\u05D7\u05E8 \u05D9\u05D5\u05EA\u05E8 \u05D1\u05EA\u05E9\u05DC\u05D5\u05DE\u05D9\u05DD (${recent} \u05D9\u05DE\u05D9\u05DD \u05DE\u05D5\u05DC ${before})`, pts });
+    }
+  }
+  if (debt && debt.bal > 0 && debt.overdue > 0) {
+    const share = debt.overdue / debt.bal;
+    if (debt.maxLate > 60) {
+      const pts = Math.min(25, Math.round(share * 15 + Math.min(10, debt.maxLate / 30)));
+      score -= pts;
+      reasons.push({ t: `${Math.round(share * 100)}% \u05DE\u05D4\u05D7\u05D5\u05D1 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8, \u05E2\u05D3 ${debt.maxLate} \u05D9\u05DE\u05D9\u05DD`, pts });
+    }
+  }
+  score = Math.max(0, Math.round(score));
+  return { score, level: score >= 75 ? "good" : score >= 50 ? "watch" : "bad", reasons: reasons.sort((a, b) => b.pts - a.pts), since, gap, r6, p6 };
 };
 
 // src/core/procModel.js
@@ -2808,7 +2915,8 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
     lateShips,
     // customer debts (Priority's obligo, pulled every night): aging by due date and the most overdue customers
     debts: sets.custDebts ? (() => {
-      const a = debtAging(sets.custDebts, { today, limits: app.custCreditLimits || {} });
+      const a = debtAging(sets.custDebts, { today, limits: app.custCreditLimits || {}, skip: skipDebtSet(app.custPolicy || {}) });
+      a.customers = a.customers.filter((c) => !c.skipped);
       const notes = app.custDebtNotes || {};
       const lite = (c) => ({ id: c.id, name: c.name, bal: Math.round(c.bal), overdue: c.overdue, maxLate: c.maxLate, oldestDue: c.oldestDue, ord: Math.round(c.ord), doc: Math.round(c.doc) });
       const delays = payDelaysOf(app.custPayLog || {});
@@ -2827,9 +2935,52 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
         chase: a.customers.filter((c) => c.maxLate > 30 && c.maxLate <= 365 && c.overdue >= 5e3 && !notes[c.id]?.follow).slice(0, 8).map(lite),
         ancient: { n: ancientList.length, value: Math.round(ancientList.reduce((s2, c) => s2 + c.overdue, 0)) },
         payDelay: delays.global,
-        cashIn: expectedCollections(a, delays, { today })
+        cashIn: expectedCollections(a, delays, { today }),
+        skipped: a.totals.skipped
       };
     })() : null,
+    // customer policy / watch events of the last 2 days: a customer on "stop credit" / "cash first" who got goods,
+    // and what watched customers did (bought, paid, crossed the credit limit)
+    custEvents: (() => {
+      const pol = app.custPolicy || {}, watch = app.custWatch || {};
+      const ids = /* @__PURE__ */ new Set([...Object.keys(watch), ...Object.entries(pol).filter(([, p]) => p?.policy === "stop" || p?.policy === "cash").map(([id]) => id)]);
+      if (!ids.size) return [];
+      const from2 = new Date(Date.parse(today) - 2 * 864e5).toISOString().slice(0, 10);
+      const ev = [];
+      const byInv = {};
+      salesLines.forEach((l) => {
+        const id = String(l.cid || "");
+        if (!ids.has(id) || l.d < from2 || !((l.v || 0) > 0)) return;
+        const x = byInv[id + "|" + l.inv] ||= { cid: id, name: l.c, inv: l.inv, d: l.d, v: 0 };
+        x.v += l.v;
+      });
+      Object.values(byInv).forEach((x) => {
+        const p = pol[x.cid]?.policy;
+        if (p === "stop" || p === "cash") ev.push({ kind: "policy", policy: p, ...x });
+        else if (watch[x.cid]?.buy) ev.push({ kind: "buy", ...x });
+      });
+      const log = app.custPayLog || {};
+      Object.keys(watch).filter((id) => watch[id]?.pay).forEach((id) => (log[id] || []).filter((e) => e.paid >= from2).forEach((e) => ev.push({ kind: "paid", cid: id, inv: e.iv, d: e.paid, v: e.s })));
+      const debtsC = sets.custDebts?.customers || {}, limits = app.custCreditLimits || {};
+      Object.keys(watch).filter((id) => watch[id]?.limit && limits[id] && (debtsC[id]?.bal || 0) > limits[id]).forEach((id) => ev.push({ kind: "limit", cid: id, name: debtsC[id].n, v: Math.round(debtsC[id].bal - limits[id]), d: today, inv: "" }));
+      ev.forEach((e) => {
+        if (!e.name) e.name = debtsC[e.cid]?.n || e.cid;
+        e.policyLabel = CREDIT_POLICIES.find((p) => p.id === e.policy)?.label || "";
+      });
+      return ev;
+    })(),
+    // VIP / strategic customers whose health dropped
+    vipIssues: (() => {
+      const pol = app.custPolicy || {};
+      const vips = Object.keys(pol).filter((id) => isVip(pol[id]));
+      if (!vips.length) return [];
+      const set = new Set(vips);
+      const by = linesByCustomer(salesLines.filter((l) => set.has(String(l.cid))));
+      return vips.map((id) => {
+        const h = healthScore(by[id] || [], { today, payLog: (app.custPayLog || {})[id] || [] });
+        return h && h.score < 60 ? { cid: id, name: (by[id] || [])[0]?.c || id, score: h.score, why: h.reasons[0]?.t || "" } : null;
+      }).filter(Boolean);
+    })(),
     // money out: open purchase orders by the supplier's payment terms (the same calculation as the cash-flow chart)
     cashOut: (() => {
       const b = {};
@@ -3035,7 +3186,7 @@ var renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
   <table width="100%" cellpadding="0" cellspacing="0" style="max-width:660px;width:100%;background:#fff;border-radius:12px;overflow:hidden" dir="rtl">
   <tr><td style="background:#C8322B;color:#fff;padding:14px 18px;font-size:17px;font-weight:bold">\u05EA\u05D6\u05DB\u05D5\u05E8\u05EA \u05D1\u05D5\u05E7\u05E8 \u2014 ${esc(title)}${newCount ? ` <span style="font-size:13px;font-weight:normal">(${newCount} \u05D7\u05D3\u05E9\u05D9\u05DD)</span>` : ""}</td></tr>
   ${(m.tasks || []).length ? (() => {
-    const KIND = { hold: ["\u05DC\u05D1\u05D3\u05D5\u05E7 \u05DC\u05E4\u05E0\u05D9 \u05E9\u05DE\u05E9\u05D7\u05E8\u05E8\u05D9\u05DD \u05E1\u05D7\u05D5\u05E8\u05D4", "#C8322B"], collect: ["\u05DC\u05D2\u05D1\u05D5\u05EA", "#C8322B"], receive: ["\u05DC\u05E7\u05D1\u05DC", "#2E8B57"], late: ["\u05D4\u05D6\u05DE\u05E0\u05D4 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8", "#D9822B"], check: ["\u05DC\u05D1\u05D3\u05D5\u05E7", "#64748b"] };
+    const KIND = { policy: ["\u05DE\u05D3\u05D9\u05E0\u05D9\u05D5\u05EA \u05DC\u05E7\u05D5\u05D7", "#C8322B"], watch: ["\u05DE\u05E2\u05E7\u05D1 \u05DC\u05E7\u05D5\u05D7", "#2E8B57"], vip: ["\u05DC\u05E7\u05D5\u05D7 VIP", "#D9822B"], hold: ["\u05DC\u05D1\u05D3\u05D5\u05E7 \u05DC\u05E4\u05E0\u05D9 \u05E9\u05DE\u05E9\u05D7\u05E8\u05E8\u05D9\u05DD \u05E1\u05D7\u05D5\u05E8\u05D4", "#C8322B"], collect: ["\u05DC\u05D2\u05D1\u05D5\u05EA", "#C8322B"], receive: ["\u05DC\u05E7\u05D1\u05DC", "#2E8B57"], late: ["\u05D4\u05D6\u05DE\u05E0\u05D4 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8", "#D9822B"], check: ["\u05DC\u05D1\u05D3\u05D5\u05E7", "#64748b"] };
     const list = m.tasks.slice().sort((a, b) => b.isNew - a.isNew).slice(0, 15);
     return `<tr><td style="padding:14px 18px"><h2 style="margin:0 0 4px;font-size:15px;color:#0f172a">\u05DE\u05E9\u05D9\u05DE\u05D5\u05EA \u05D4\u05D9\u05D5\u05DD (${m.tasks.length})</h2>
     <p style="margin:0 0 8px;font-size:12px;color:#64748b">\u05DE\u05DB\u05DC \u05D4\u05DE\u05E2\u05E8\u05DB\u05EA \u2014 \u05DC\u05E4\u05D9 \u05DB\u05DE\u05D4 \u05DB\u05E1\u05E3 \u05E2\u05DC \u05D4\u05DB\u05E3. \u05D1\u05D0\u05EA\u05E8, \u05D1"\u05D4\u05D9\u05D5\u05DD \u05E9\u05DC\u05D9", \u05D0\u05E4\u05E9\u05E8 \u05DC\u05E1\u05DE\u05DF "\u05D8\u05D5\u05E4\u05DC" \u05D0\u05D5 "\u05D3\u05D7\u05D4".</p>

@@ -16,9 +16,10 @@ const daysBetweenIso = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date
 const bucketOf = (late) => DEBT_BUCKETS.find(b => late >= b.min && late <= b.max)?.id || 'notDue';
 
 // data: the custDebts dataset. opts.limits: { custNo: max credit (₪) } set on the site.
-export const debtAging = (data, { today = new Date().toISOString().slice(0, 10), limits = {} } = {}) => {
+// opts.skip: customers whose debt is in court / written off (customer policy) — shown, but kept out of the totals and aging
+export const debtAging = (data, { today = new Date().toISOString().slice(0, 10), limits = {}, skip = null } = {}) => {
   const customers = [];
-  const totals = { bal: 0, overdue: 0, items: 0, buckets: Object.fromEntries(DEBT_BUCKETS.map(b => [b.id, 0])), overLimit: 0 };
+  const totals = { bal: 0, overdue: 0, items: 0, buckets: Object.fromEntries(DEBT_BUCKETS.map(b => [b.id, 0])), overLimit: 0, skipped: { n: 0, bal: 0, overdue: 0 } };
   const byDueMonth = {};
   Object.entries(data?.customers || {}).forEach(([id, c]) => {
     const buckets = Object.fromEntries(DEBT_BUCKETS.map(b => [b.id, 0]));
@@ -46,7 +47,7 @@ export const debtAging = (data, { today = new Date().toISOString().slice(0, 10),
         if (!oldestDue || it.due < oldestDue) oldestDue = it.due;
       }
       // money still to come in, by the month it is due (overdue → this month)
-      if (s > 0) { const m = it.late > 0 ? today.slice(0, 7) : (it.due || today).slice(0, 7); byDueMonth[m] = (byDueMonth[m] || 0) + s; }
+      if (s > 0 && !(skip && skip.has(id))) { const m = it.late > 0 ? today.slice(0, 7) : (it.due || today).slice(0, 7); byDueMonth[m] = (byDueMonth[m] || 0) + s; }
     });
     const bal = Number(c.bal) || 0;
     if (overdue > Math.max(0, bal)) overdue = Math.max(0, bal); // never more than the ledger balance
@@ -54,6 +55,7 @@ export const debtAging = (data, { today = new Date().toISOString().slice(0, 10),
     const row = { id, name: c.n || id, bal, ord: Number(c.ord) || 0, doc: Number(c.doc) || 0, overdue: Math.round(overdue), buckets, maxLate, oldestDue, avgLate: overdue > 0 ? Math.round(weightedLate / overdue) : 0,
       items, limit, overLimit: limit > 0 && bal > limit ? Math.round(bal - limit) : 0 };
     customers.push(row);
+    if (skip && skip.has(id)) { row.skipped = true; totals.skipped.n++; totals.skipped.bal += bal; totals.skipped.overdue += overdue; return; }
     totals.bal += bal; totals.overdue += overdue; totals.items += items.length;
     DEBT_BUCKETS.forEach(b => { totals.buckets[b.id] += buckets[b.id]; });
     if (row.overLimit) totals.overLimit++;

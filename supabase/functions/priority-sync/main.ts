@@ -443,7 +443,7 @@ const SITE_URL = 'https://orrg1.github.io/Doron-Gates-Sells/';
 async function digestData() {
   const app = await readState(['procurementStock', 'procurementSupplier', 'procurementCost', 'procurementCurrency', 'exchangeRates', 'openOrders', 'procShipSupplierMap',
     'procOutlierDecisions', 'procurementLeadTime', 'procLeadAddTransit', 'excludeCurrentMonth', 'procSkipStockoutMonths', 'procurementMinStock', 'procurementCostHistory',
-    'procurementMOQ', 'procurementNames', 'prioritySyncAt', 'procAvgWindow', 'procMonthsToStock', 'procDefaultLeadTime', 'procOrderBlock', 'procShipPoLinks', 'procShipReceived', 'procShipDelivery', 'procShipExtraSups', 'procAlertSnooze', 'procOwnMadeAlertDays', 'procPackSize', 'whGadish', 'whGadishDays', 'procShipManual', 'procPoExclude', 'procBom', 'procSupInfo', 'procPayTerms', 'custCreditLimits', 'custDebtNotes', 'custPayLog']);
+    'procurementMOQ', 'procurementNames', 'prioritySyncAt', 'procAvgWindow', 'procMonthsToStock', 'procDefaultLeadTime', 'procOrderBlock', 'procShipPoLinks', 'procShipReceived', 'procShipDelivery', 'procShipExtraSups', 'procAlertSnooze', 'procOwnMadeAlertDays', 'procPackSize', 'whGadish', 'whGadishDays', 'procShipManual', 'procPoExclude', 'procBom', 'procSupInfo', 'procPayTerms', 'custCreditLimits', 'custDebtNotes', 'custPayLog', 'custPolicy', 'custWatch']);
   const sets: Record<string, unknown> = {};
   for (const k of ['procSalesLines', 'procPurchaseLines', 'procShipments', 'stockHistory', 'procPoMeta', 'procItemsExtra', 'dashboardSalesData', 'custDebts']) sets[k] = await readDataset(k);
   // The email looks back at most ~2 years (12-month averages, a year-ago week, the trend year) — older invoice
@@ -772,6 +772,32 @@ Deno.serve(async (req) => {
     if (action === 'debts') {
       if (!body.force) { const q = await quotaInfo(); if (q.blocked) return json({ error: 'מכסת השורות בפריוריטי נגמרה החודש — הסנכרונים מושהים' }, 409); }
       return json(await pullDebts({ full: !!body.full, source: caller === 'scheduler' ? 'nightly' : 'manual' }));
+    }
+    // the customer card, on demand (read only, a few rows): contact people; files attached to an invoice
+    if (action === 'cust-contacts') {
+      const cid = String(body.cid || ''); if (!/^[\w-]{1,20}$/.test(cid)) return json({ error: 'bad customer' }, 400);
+      const ctr = { rows: 0, calls: 0 };
+      try {
+        const rows = await query('CUSTOMERS', { select: 'CUSTNAME,PHONE,EMAIL,FAX,ADDRESS,STATEA', filter: `CUSTNAME eq '${cid}'`, expand: 'CUSTPERSONNEL_SUBFORM' }, ctr);
+        const r: any = rows[0]; if (!r) return json({ error: 'not found' }, 404);
+        const pick = (o: any, ks: string[]) => { for (const k of ks) if (o[k]) return String(o[k]); return ''; };
+        const people = (r.CUSTPERSONNEL_SUBFORM || []).filter((p: any) => p.INACTIVE !== 'Y' && p.INACTIVEFLAG !== 'Y')
+          .map((p: any) => ({ name: pick(p, ['NAME', 'FIRSTNAME']), last: pick(p, ['LASTNAME']), role: pick(p, ['POSITIONDES', 'POSITION', 'TITLE']), phone: pick(p, ['PHONENUM', 'PHONE']), cell: pick(p, ['CELLPHONE', 'MOBILEPHONE']), email: pick(p, ['EMAIL']) }))
+          .filter((p: any) => p.name || p.phone || p.cell || p.email);
+        return json({ at: new Date().toISOString(), phone: r.PHONE || '', email: r.EMAIL || '', fax: r.FAX || '', address: [r.ADDRESS, r.STATEA].filter(Boolean).join(', '), people });
+      } finally { await addUsage('manual', 'card', ctr.rows, ctr.calls).catch(() => {}); }
+    }
+    if (action === 'invoice-files') {
+      const iv = String(body.iv || ''); if (!/^[\w-]{1,30}$/.test(iv)) return json({ error: 'bad invoice' }, 400);
+      const ctr = { rows: 0, calls: 0 };
+      try {
+        for (const form of ['AINVOICES', 'CINVOICES', 'EINVOICES']) {
+          let rows: any[] = [];
+          try { rows = await query(form, { select: 'IVNUM', filter: `IVNUM eq '${iv}'`, expand: 'EXTFILES_SUBFORM' }, ctr); } catch { continue; }
+          if (rows[0]) return json({ form, files: (rows[0].EXTFILES_SUBFORM || []).map((f: any) => ({ name: f.EXTFILEDES || '', path: f.EXTFILENAME || '', date: String(f.CURDATE || '').slice(0, 10) })) });
+        }
+        return json({ form: null, files: [] });
+      } finally { await addUsage('manual', 'card', ctr.rows, ctr.calls).catch(() => {}); }
     }
     if (action === 'bom') return json(await pullBomAndSuppliers(caller === 'scheduler' ? 'weekly' : 'manual'));
     if (action === 'forecast-snapshot') { const d: any = await digestData(); return json((await snapshotForecast(d)) || { skipped: 'already saved this month' }); }

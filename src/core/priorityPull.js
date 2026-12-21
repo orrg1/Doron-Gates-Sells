@@ -183,7 +183,8 @@ async function pullCustomers(forms, query, { since = null, priceLists = false } 
   const f = d.fields;
   const num = need(f, ['CUSTNAME'], 'מס. לקוח', 'CUSTOMERS'), name = need(f, ['CUSTDES'], 'שם לקוח', 'CUSTOMERS');
   const cols = { status: pick(f, ['STATDES']), created: pick(f, ['CREATEDDATE']), city: pick(f, ['STATEA', 'STATE']),
-    agent: pick(f, ['AGENTNAME']), pay: pick(f, ['PAYDES']), type: pick(f, ['CTYPENAME']), zone: pick(f, ['ZONEDES']), credit: pick(f, ['MAX_CREDIT']) };
+    agent: pick(f, ['AGENTNAME']), pay: pick(f, ['PAYDES']), type: pick(f, ['CTYPENAME']), zone: pick(f, ['ZONEDES']), credit: pick(f, ['MAX_CREDIT']),
+    phone: pick(f, ['PHONE']), email: pick(f, ['EMAIL']) }; // contact details: extra fields in the same rows
   if (since && !cols.created) return { customers: {}, partial: true, skipped: 'לקוחות חדשים: אין שדה תאריך פתיחה בכרטיס לקוח — מתעדכנים רק בסנכרון השבועי' };
   const plSub = priceLists ? Object.keys(d.subforms || {}).find(n => /^CUSTPLIST/.test(n)) : null;
   const plField = plSub && (d.subforms[plSub] || []).includes('PLNAME') ? 'PLNAME' : null;

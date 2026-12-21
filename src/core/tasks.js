@@ -6,6 +6,7 @@
 const shortIls = (v) => { const a = Math.abs(v || 0); return a >= 1e6 ? `₪${(v / 1e6).toFixed(1)}M` : a >= 1e3 ? `₪${Math.round(v / 1e3)}K` : `₪${Math.round(v || 0)}`; };
 
 export const TASK_KINDS = {
+  policy: { label: 'מדיניות לקוח', tone: 'now' },
   hold: { label: 'לבדוק לפני שמשחררים סחורה', tone: 'now' },
   collect: { label: 'לגבות', tone: 'now' },
   order: { label: 'להזמין', tone: 'now' },
@@ -13,12 +14,22 @@ export const TASK_KINDS = {
   receive: { label: 'לקבל', tone: 'ok' },
   late: { label: 'הזמנה באיחור', tone: 'soon' },
   check: { label: 'לבדוק', tone: 'soon' },
+  watch: { label: 'מעקב לקוח', tone: 'ok' },
+  vip: { label: 'לקוח VIP', tone: 'soon' },
 };
 
 export const buildTasks = (d, { done = {}, today = new Date().toISOString().slice(0, 10), notes = {} } = {}) => {
   if (!d) return { tasks: [], hidden: 0 };
   const out = [];
   const add = (t) => out.push(t);
+  // a customer on "stop credit" / "cash first" got goods; what watched customers did
+  (d.custEvents || []).forEach(e => {
+    if (e.kind === 'policy') add({ key: `pol:${e.cid}:${e.inv}`, kind: 'policy', value: e.v, cust: e.cid, title: e.name,
+      sub: `${e.policyLabel} — יצאה חשבונית ${e.inv} (${shortIls(e.v)})${e.policy === 'cash' ? ' · לוודא שהתקבל תשלום' : ' · לבדוק למה'}` });
+    else add({ key: `watch:${e.kind}:${e.cid}:${e.inv || e.d}`, kind: 'watch', value: 0, cust: e.cid, title: e.name,
+      sub: e.kind === 'buy' ? `קנה — חשבונית ${e.inv} (${shortIls(e.v)})` : e.kind === 'paid' ? `שילם חשבונית ${e.inv} (${shortIls(e.v)})` : `עבר את תקרת האשראי ב-${shortIls(e.v)}` });
+  });
+  (d.vipIssues || []).forEach(c => add({ key: `vip:${c.cid}:${c.score}`, kind: 'vip', value: 0, cust: c.cid, title: c.name, sub: `ציון בריאות ${c.score} · ${c.why}` }));
   // customers with old debt and an open order / delivery note not yet invoiced: check before more goods go out
   (d.debts?.holds || []).forEach(c => add({ key: `hold:${c.id}`, kind: 'hold', value: c.overdue + c.ord + c.doc, cust: c.id,
     title: c.name, sub: `חוב באיחור ${shortIls(c.overdue)} (${c.maxLate} ימים) · ${[c.ord ? `הזמנה פתוחה ${shortIls(c.ord)}` : '', c.doc ? `תעודות משלוח שלא חויבו ${shortIls(c.doc)}` : ''].filter(Boolean).join(' · ')}` }));
@@ -56,7 +67,7 @@ export const buildTasks = (d, { done = {}, today = new Date().toISOString().slic
   // one task per key (a customer can be both a follow-up and a big debt)
   const seen = new Set(); const uniq = out.filter(t => !seen.has(t.key) && seen.add(t.key));
   const isOff = (t) => { const x = done[t.key]; return !!x && (!x.until || x.until > today); };
-  const rank = { hold: 0, collect: 1, order: 1, late: 2, make: 2, receive: 3, check: 4 };
+  const rank = { policy: 0, hold: 0, collect: 1, order: 1, vip: 2, late: 2, make: 2, watch: 3, receive: 3, check: 4 };
   const tasks = uniq.filter(t => !isOff(t)).sort((a, b) => (b.value || 0) - (a.value || 0) || rank[a.kind] - rank[b.kind]);
   // keep money-less tasks visible: they go by kind after the money ones but never below 20 places
   return { tasks, hidden: uniq.length - tasks.length };
