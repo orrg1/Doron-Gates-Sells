@@ -17,6 +17,7 @@ const CustomerCard = React.lazy(() => import('./CustomerCard.jsx'));
 const GlobalSearch = React.lazy(() => import('./GlobalSearch.jsx'));
 import { debtAging } from './core/debts.js';
 import { buildTasks, TASK_KINDS } from './core/tasks.js';
+import { CREDIT_POLICIES, DEFAULT_TAGS, noCreditSet } from './core/customers.js';
 import { fetchItemPrices, fetchCustomersByPriceList } from './itemPrices.js';
 import { excessBuyers, priceListCheck, orderPayments, termsFor, parsePayTerms, supplierReliabilityOf, forecastAccuracy, OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
 import { applyCardNames, applyCustomerNames, WALKIN_NAME, activeWatchOff, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups, MANUAL_SHIP_STEPS, SHIP_CARRIERS_MANUAL, guessCarrier, manualTrackUrl, manualToShipments, manualLate } from './core/data.js';
@@ -533,11 +534,23 @@ const StockCountPage = ({ isDarkMode }) => {
 };
 
 // ─── CUSTOMERS PAGE ─────────────────────────────────────
-const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, monthlyData, productData, isDarkMode, fileNames, excludeCurrentMonth, priorityRange = null, fileCounts = {}, customerCards = {}, debtsById = {}, onOpenDebts = null, onOpenCustomer = null, onSyncPriority = null, lastSyncAt = null, stoppedPairs = [], duePairs = [], watchOff = {}, offSet = new Set(), onToggleWatch = null }) => {
+// policy / tag chips of a customer (set in the customer card)
+const CustMarkChips = ({ p, defs }) => {
+  if (!p) return null;
+  const pol = p.policy && p.policy !== 'normal' ? CREDIT_POLICIES.find(x => x.id === p.policy) : null;
+  const tags = (p.tags || []).map(t => (defs || DEFAULT_TAGS).find(x => x.id === t)).filter(Boolean);
+  if (!pol && !tags.length) return null;
+  return (<>
+    {pol && <span className={`mr-1.5 inline-block align-middle text-[10px] font-bold px-1.5 py-0.5 rounded ${pol.tone==='now'?'bg-red-600 text-white':pol.tone==='watch'?'bg-amber-100 text-amber-900':'bg-slate-200 text-slate-700'}`}>{pol.label}</span>}
+    {tags.map(t => <span key={t.id} className="mr-1 inline-block align-middle text-[10px] font-bold px-1.5 py-0.5 rounded text-white" style={{ background: t.color }}>{t.label}</span>)}
+  </>);
+};
+const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, monthlyData, productData, isDarkMode, fileNames, excludeCurrentMonth, priorityRange = null, fileCounts = {}, customerCards = {}, debtsById = {}, custMarks = { pol: {} }, onOpenDebts = null, onOpenCustomer = null, onSyncPriority = null, lastSyncAt = null, stoppedPairs = [], duePairs = [], watchOff = {}, offSet = new Set(), onToggleWatch = null }) => {
   const [search, setSearch] = useState('');
   const [cityFilter, setCityFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState(''); // '' | active | new | churned | off | walkin
   const [agentFilter, setAgentFilter] = useState('');
+  const [markFilter, setMarkFilter] = useState('');
   const [agentView, setAgentView] = useState(false);
   const [picked, setPicked] = useState(() => new Set()); // customer numbers picked for "לא במעקב" (churned list)
   const [sortConfig, setSortConfig] = useState({ key:'totalRevenue', direction:'desc' });
@@ -847,6 +860,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
     if (cityFilter) data = data.filter(c => (c.city||'') === cityFilter);
     if (statusFilter) data = data.filter(c => c.status === statusFilter);
     if (agentFilter) data = data.filter(c => (c.agent || 'ללא סוכן') === agentFilter);
+    if (markFilter) { const [kind, val] = markFilter.split(':'); data = data.filter(c => { const pm = c.customerId ? custMarks.pol[String(c.customerId)] : null; return kind === 'p' ? pm?.policy === val : (pm?.tags || []).includes(val); }); }
     const STATUS_LABEL = { new:'חדש', churned:'נטש', active:'פעיל', walkin:'מזדמן', off:'לא במעקב' };
     const get = sortConfig.key==='status' ? (c => STATUS_LABEL[c.status]||'פעיל') : (c => c[sortConfig.key]);
     const mul = sortConfig.direction==='asc' ? 1 : -1;
@@ -855,7 +869,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
       if (va===null || vb===null) return va===vb ? 0 : va===null ? 1 : -1;
       return compareSortKeys(va, vb) * mul;
     });
-  }, [customers, search, cityFilter, statusFilter, agentFilter, sortConfig]);
+  }, [customers, search, cityFilter, statusFilter, agentFilter, markFilter, custMarks, sortConfig]);
   const cityOptions = useMemo(() => {
     const m = {}; customers.forEach(c => { if (c.city) m[c.city] = (m[c.city]||0) + 1; });
     return Object.entries(m).sort((a,b) => b[1]-a[1]);
@@ -1353,6 +1367,15 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
               <h3 className={`font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}><User className="w-4 h-4 text-slate-400"/>לקוחות <span className={`text-xs font-normal px-2 py-0.5 rounded-full ${isDarkMode?'bg-slate-700 text-slate-400':'bg-slate-100 text-slate-500'}`}>{filtered.length.toLocaleString()}</span></h3>
               <div className="flex items-center gap-2">
               {statusSelect(`px-3 py-2 border rounded-xl text-xs ${isDarkMode?'border-slate-700':'bg-slate-50 border-slate-200'}`)}
+              {Object.keys(custMarks.pol||{}).length>0 && (
+                <select aria-label="סינון לפי סימון" value={markFilter} onChange={e=>setMarkFilter(e.target.value)}
+                  style={isDarkMode?{background:'#0f172a',color:'#f1f5f9'}:{}}
+                  className={`px-3 py-2 border rounded-xl text-xs ${isDarkMode?'border-slate-700':'bg-slate-50 border-slate-200'}`}>
+                  <option value="">כל הסימונים</option>
+                  {CREDIT_POLICIES.filter(p=>p.id!=='normal').map(p => <option key={p.id} value={'p:'+p.id}>{p.label}</option>)}
+                  {(custMarks.tags || DEFAULT_TAGS).map(t => <option key={t.id} value={'t:'+t.id}>{t.label}</option>)}
+                </select>
+              )}
               {agentOptions.length>1 && (
                 <select aria-label="סינון לפי סוכן" value={agentFilter} onChange={e=>setAgentFilter(e.target.value)}
                   style={isDarkMode?{background:'#0f172a',color:'#f1f5f9'}:{}}
@@ -1421,6 +1444,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
                           </td>}
                           <td className={`px-4 py-3 font-medium ${isDarkMode?'text-slate-100':'text-slate-800'}`}>
                             {onOpenCustomer && c.customerId && c.status!=='walkin' ? <button type="button" onClick={e=>{ e.stopPropagation(); onOpenCustomer(String(c.customerId)); }} className="hover:underline text-right" title="כרטיס לקוח">{c.name}</button> : c.name}
+                            <CustMarkChips p={c.customerId ? custMarks.pol[String(c.customerId)] : null} defs={custMarks.tags}/>
                             {(() => { const dbt = c.customerId ? debtsById[String(c.customerId)] : null; if (!dbt || dbt.maxLate <= 30) return null;
                               const buying = !!c.recentBuy;
                               return <button type="button" onClick={e=>{ e.stopPropagation(); onOpenDebts?.(); }} title="חוב שעבר את מועד התשלום (מפריוריטי) — פתח את חובות הלקוחות"
@@ -1525,7 +1549,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
 // Same numbers as the weekly email and the procurement page (buildDigest on the stored data).
 const OVERVIEW_APP_KEYS = ['procurementStock','procurementSupplier','procurementCost','procurementCurrency','exchangeRates','openOrders','procShipSupplierMap',
   'procOutlierDecisions','procurementLeadTime','procLeadAddTransit','excludeCurrentMonth','procSkipStockoutMonths','procurementMinStock','procurementCostHistory',
-  'procurementMOQ','procurementNames','prioritySyncAt','procAvgWindow','procMonthsToStock','procDefaultLeadTime','procOrderBlock','procShipPoLinks','procShipReceived','procShipDelivery','procShipExtraSups','procAlertSnooze','procOwnMadeAlertDays','procPackSize','procShipManual','procPoExclude','procPayTerms','procForecastLog','procBom','procSupInfo','custCreditLimits','custDebtNotes','custPayLog','todayDone'];
+  'procurementMOQ','procurementNames','prioritySyncAt','procAvgWindow','procMonthsToStock','procDefaultLeadTime','procOrderBlock','procShipPoLinks','procShipReceived','procShipDelivery','procShipExtraSups','procAlertSnooze','procOwnMadeAlertDays','procPackSize','procShipManual','procPoExclude','procPayTerms','procForecastLog','procBom','procSupInfo','custCreditLimits','custDebtNotes','custPayLog','todayDone','custPolicy','custWatch','custTagDefs'];
 const readAppState = (keys) => { const o = {}; keys.forEach(k => { let v = null; try { v = localStorage.getItem(k); } catch { /* none */ } if (v == null) return; try { o[k] = JSON.parse(v); } catch { o[k] = v; } }); return o; };
 const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpenProc, onOpenCustomer = null, salesLines = [], stoppedCount = 0, dueCount = 0 }) => {
   const [sets, setSets] = useState(null);
@@ -5804,7 +5828,7 @@ const renderProductRow = (p) => {
     );
   };
   // who to sell the excess to: customers who bought it in the last 2 years and not in the last 60 days
-  const excessWho = useMemo(() => excessBuyers(excessData, salesLines, { cards: customerCards }), [excessData, salesLines, customerCards]);
+  const excessWho = useMemo(() => { let pol = {}; try { pol = JSON.parse(localStorage.getItem('custPolicy') || '{}') || {}; } catch { /* none */ } const no = noCreditSet(pol); return excessBuyers(excessData, salesLines.filter(l => !no.has(String(l.cid))), { cards: customerCards }); }, [excessData, salesLines, customerCards]);
   const [excessTab, setExcessTab] = useState('products');
   const [excessOpenSku, setExcessOpenSku] = useState(null);
   const exportExcessCalls = () => {
@@ -8269,6 +8293,9 @@ const App = ({ access = { full: true, areas: [] } }) => {
   useEffect(() => { idbGet('priorityCustomers').then(v => { if (v && typeof v === 'object') setPriorityCustomers(v); }).catch(() => {}); }, []);
   // the customer card (CustomerCard.jsx) — opens from anywhere
   const [custCardId, setCustCardId] = useState(null);
+  // customer policy / tags (set in the card) — re-read when the card closes, shown on the lists
+  const [custMarksVer, setCustMarksVer] = useState(0);
+  const custMarks = useMemo(() => { try { return { pol: JSON.parse(localStorage.getItem('custPolicy') || '{}') || {}, tags: JSON.parse(localStorage.getItem('custTagDefs') || 'null') }; } catch { return { pol: {}, tags: null }; } }, [custMarksVer]); // eslint-disable-line react-hooks/exhaustive-deps
   // customer debts (dataset custDebts, from the server) → a badge on the customers screen
   const [debtsById, setDebtsById] = useState({});
   useEffect(() => { idbGet('custDebts').then(v => { if (!v) return; const a = debtAging(v); setDebtsById(Object.fromEntries(a.customers.filter(c => c.overdue > 0).map(c => [c.id, { overdue: c.overdue, maxLate: c.maxLate, bal: c.bal }]))); }).catch(() => {}); }, []);
@@ -9710,7 +9737,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
               productData={customerProductEff}
               priorityRange={salesLinesRange}
               customerCards={priorityCustomers}
-              debtsById={debtsById} onOpenDebts={()=>setActiveTab('debts')} onOpenCustomer={setCustCardId}
+              debtsById={debtsById} custMarks={custMarks} onOpenDebts={()=>setActiveTab('debts')} onOpenCustomer={setCustCardId}
               stoppedPairs={stoppedPairs}
               duePairs={duePairs}
               watchOff={custWatchOff} offSet={custOffSet} onToggleWatch={toggleCustWatch}
@@ -9733,8 +9760,8 @@ const App = ({ access = { full: true, areas: [] } }) => {
           {/* Summary */}
           {activeTab==='stockcount' && <StockCountPage isDarkMode={isDarkMode}/>}
           {activeTab==='yearcount' && <React.Suspense fallback={<div className="py-20 text-center"><Loader2 className="w-7 h-7 animate-spin inline"/></div>}><YearCountPage isDarkMode={isDarkMode} full={full} idbGet={idbGet}/></React.Suspense>}
-          {activeTab==='debts' && full && <React.Suspense fallback={<div className="py-20 text-center"><Loader2 className="w-7 h-7 animate-spin inline"/></div>}><DebtsPage isDarkMode={isDarkMode} idbGet={idbGet} onOpenCustomer={setCustCardId}/></React.Suspense>}
-          {custCardId && full && <React.Suspense fallback={null}><CustomerCard id={custCardId} onClose={()=>setCustCardId(null)} isDarkMode={isDarkMode} salesLines={procSalesLines} customers={priorityCustomers} stoppedPairs={stoppedPairs} idbGet={idbGet}
+          {activeTab==='debts' && full && <React.Suspense fallback={<div className="py-20 text-center"><Loader2 className="w-7 h-7 animate-spin inline"/></div>}><DebtsPage isDarkMode={isDarkMode} idbGet={idbGet} onOpenCustomer={setCustCardId} custMarks={custMarks}/></React.Suspense>}
+          {custCardId && full && <React.Suspense fallback={null}><CustomerCard id={custCardId} onClose={()=>{ setCustCardId(null); setCustMarksVer(v=>v+1); }} isDarkMode={isDarkMode} salesLines={procSalesLines} customers={priorityCustomers} stoppedPairs={stoppedPairs} idbGet={idbGet}
             onOpenProduct={(sku)=>{ setCustCardId(null); openProductCard(sku); }} onOpenDebts={()=>{ setCustCardId(null); setActiveTab('debts'); }}/></React.Suspense>}
           {activeTab==='clothing' && <ClothingPage isDarkMode={isDarkMode}/>}
           {activeTab==='warehouses' && <GadishPage isDarkMode={isDarkMode} full={full} salesAvgDaily={gadishAvgDaily} costOf={full ? gadishCostOf : null} onOpenCard={full ? openProductCard : null}/>}

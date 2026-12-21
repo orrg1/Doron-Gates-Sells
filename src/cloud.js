@@ -30,7 +30,7 @@ export const AREA_LABEL = { gadish: 'מחסן גדיש', stockcount: 'ספירת
 let writableKeys = null; // null = everything (full access)
 
 // Keys that must stay on this device only.
-const LOCAL_ONLY = new Set(['geminiApiKey', 'theme', 'procurementColWidths', 'backupReminderSnoozedUntil', 'lastBackupDate', 'cloudLocalMode', 'procExcessSnapshot']);
+const LOCAL_ONLY = new Set(['geminiApiKey', 'theme', 'procurementColWidths', 'backupReminderSnoozedUntil', 'lastBackupDate', 'cloudLocalMode', 'procExcessSnapshot', 'custContactsCache']);
 const isSyncedKey = (k) => typeof k === 'string' && !LOCAL_ONLY.has(k) && !k.startsWith('sb-') && !k.startsWith('__cloud');
 const isSyncedDataset = (k) => typeof k === 'string' && !k.startsWith('_trash_');
 

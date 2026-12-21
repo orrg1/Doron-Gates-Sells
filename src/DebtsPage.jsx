@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Wallet, RefreshCw, Search, ChevronDown, AlertTriangle, Loader2 } from 'lucide-react';
 import { supabase } from './cloud.js';
 import { debtAging, DEBT_BUCKETS } from './core/debts.js';
+import { CREDIT_POLICIES, skipDebtSet } from './core/customers.js';
 
 const ils = (v) => '₪' + Math.round(v || 0).toLocaleString('he-IL');
 const ilsShort = (v) => { const a = Math.abs(v || 0); return a >= 1e6 ? `₪${(v / 1e6).toFixed(2)}M` : a >= 1e3 ? `₪${Math.round(v / 1e3)}K` : ils(v); };
@@ -28,7 +29,7 @@ async function fetchDebtsFromServer() {
   return gunzipJson(blob, row.path.endsWith('.gz'));
 }
 
-export default function DebtsPage({ isDarkMode, idbGet, onOpenCustomer = null }) {
+export default function DebtsPage({ isDarkMode, idbGet, onOpenCustomer = null, custMarks = { pol: {} } }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [msg, setMsg] = useState('');
@@ -51,7 +52,8 @@ export default function DebtsPage({ isDarkMode, idbGet, onOpenCustomer = null })
     return () => { off = true; };
   }, [idbGet]);
 
-  const a = useMemo(() => data ? debtAging(data, { today, limits }) : null, [data, today, limits]);
+  const skip = useMemo(() => skipDebtSet(custMarks.pol || {}), [custMarks]);
+  const a = useMemo(() => data ? debtAging(data, { today, limits, skip }) : null, [data, today, limits, skip]);
 
   const refresh = async (full = false) => {
     setBusy(true); setMsg(full ? 'קורא את כל החובות מפריוריטי…' : 'קורא יתרות ומעדכן את מי שהשתנה…');
@@ -96,7 +98,7 @@ export default function DebtsPage({ isDarkMode, idbGet, onOpenCustomer = null })
   if (!a) return <div className="space-y-4">{header}<div className={`${box} p-8 text-center text-sm ${muted}`}>עוד לא נקראו חובות. לחץ "רענן עכשיו" — הקריאה הראשונה קוראת הכל.</div></div>;
 
   const t = a.totals;
-  const overdueBy = (c) => ({ all: true, overdue: c.overdue > 0, d60: c.maxLate > 60 && c.overdue > 0, d90: c.maxLate > 90 && c.overdue > 0, limit: c.overLimit > 0,
+  const overdueBy = (c) => filter === 'skipped' ? !!c.skipped : !c.skipped && ({ all: true, overdue: c.overdue > 0, d60: c.maxLate > 60 && c.overdue > 0, d90: c.maxLate > 90 && c.overdue > 0, limit: c.overLimit > 0,
     follow: !!notes[c.id]?.follow && notes[c.id].follow <= today, credit: c.bal < 0 })[filter];
   const rows = a.customers.filter(c => overdueBy(c) && (!q || c.name.includes(q) || c.id.includes(q)))
     .sort((x, y) => sort === 'bal' ? y.bal - x.bal : sort === 'late' ? y.maxLate - x.maxLate : sort === 'name' ? x.name.localeCompare(y.name, 'he') : y.overdue - x.overdue || y.bal - x.bal);
@@ -114,7 +116,7 @@ export default function DebtsPage({ isDarkMode, idbGet, onOpenCustomer = null })
           ['סך החוב', ilsShort(t.bal), `${a.customers.filter(c => c.bal > 0).length} לקוחות`],
           ['עבר מועד התשלום', ilsShort(t.overdue), t.bal > 0 ? `${Math.round(t.overdue / t.bal * 100)}% מהחוב` : '', 'text-red-500'],
           ['באיחור מעל 90 יום', ilsShort(t.buckets.over90), `${a.customers.filter(c => c.maxLate > 90 && c.overdue > 0).length} לקוחות`],
-          ['לחזור אליהם היום', followDue, `${t.overLimit} לקוחות מעל תקרת האשראי`],
+          ['לחזור אליהם היום', followDue, `${t.overLimit} לקוחות מעל תקרת האשראי${t.skipped.n ? ` · ${ilsShort(t.skipped.bal)} בתביעה / אבוד (לא נספר)` : ''}`],
         ].map(([title, v, sub, cls]) => (
           <div key={title} className={`${box} p-4`}>
             <p className={`text-xs ${muted}`}>{title}</p>
@@ -169,7 +171,7 @@ export default function DebtsPage({ isDarkMode, idbGet, onOpenCustomer = null })
             <Search className={`w-4 h-4 absolute right-2.5 top-2.5 ${muted}`} />
             <input value={q} onChange={e => setQ(e.target.value)} placeholder="חיפוש לקוח / מספר" aria-label="חיפוש לקוח" className={`${inp} pr-8 py-2 w-56`} />
           </div>
-          {[['overdue', 'באיחור'], ['d60', 'מעל 60 יום'], ['d90', 'מעל 90 יום'], ['follow', `לחזור היום (${followDue})`], ['limit', 'מעל התקרה'], ['credit', 'יתרת זכות'], ['all', 'כולם']].map(([k, l]) => (
+          {[['overdue', 'באיחור'], ['d60', 'מעל 60 יום'], ['d90', 'מעל 90 יום'], ['follow', `לחזור היום (${followDue})`], ['limit', 'מעל התקרה'], ['credit', 'יתרת זכות'], ['all', 'כולם'], ...(t.skipped.n ? [['skipped', `בתביעה / חוב אבוד (${t.skipped.n})`]] : [])].map(([k, l]) => (
             <button key={k} type="button" aria-pressed={filter === k} onClick={() => setFilter(k)} className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${filter === k ? 'bg-slate-900 text-white border-slate-900' : (dark ? 'border-slate-600 text-slate-300' : 'border-slate-200 text-slate-600')}`}>{l}</button>
           ))}
           <div className="flex-1" />
@@ -190,7 +192,7 @@ export default function DebtsPage({ isDarkMode, idbGet, onOpenCustomer = null })
                 return (
                   <React.Fragment key={c.id}>
                     <tr className={`cursor-pointer ${dark ? 'hover:bg-slate-700/30' : 'hover:bg-slate-50'}`} onClick={() => setOpen(isOpen ? null : c.id)}>
-                      <td className={`px-3 py-2.5 font-medium ${strong}`}>{onOpenCustomer ? <button type="button" onClick={e => { e.stopPropagation(); onOpenCustomer(c.id); }} className="hover:underline text-right" title="כרטיס לקוח">{c.name}</button> : c.name}<span className={`block text-[11px] font-mono ${muted}`}>{c.id}</span></td>
+                      <td className={`px-3 py-2.5 font-medium ${strong}`}>{onOpenCustomer ? <button type="button" onClick={e => { e.stopPropagation(); onOpenCustomer(c.id); }} className="hover:underline text-right" title="כרטיס לקוח">{c.name}</button> : c.name}{(() => { const pm = custMarks.pol?.[c.id]; const pd = pm?.policy && pm.policy !== 'normal' ? CREDIT_POLICIES.find(x => x.id === pm.policy) : null; return pd ? <span className={`mr-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded ${pd.tone === 'now' ? 'bg-red-600 text-white' : pd.tone === 'watch' ? 'bg-amber-100 text-amber-900' : 'bg-slate-200 text-slate-700'}`}>{pd.label}</span> : null; })()}<span className={`block text-[11px] font-mono ${muted}`}>{c.id}</span></td>
                       <td className="px-3 py-2.5 tabular-nums font-semibold">{ils(c.bal)}</td>
                       <td className={`px-3 py-2.5 tabular-nums font-bold ${c.overdue > 0 ? 'text-red-500' : muted}`}>{c.overdue > 0 ? ils(c.overdue) : '—'}</td>
                       <td className="px-3 py-2.5 text-xs">{c.maxLate > 0 ? <><span className="font-bold" style={{ color: BUCKET_COLOR[c.maxLate > 90 ? 'over90' : c.maxLate > 60 ? 'd90' : c.maxLate > 30 ? 'd60' : 'd30'] }}>{c.maxLate} ימים</span><span className={`block ${muted}`}>מ-{dmy(c.oldestDue)}</span></> : <span className={muted}>—</span>}</td>
