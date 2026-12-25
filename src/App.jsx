@@ -9592,15 +9592,15 @@ const App = ({ access = { full: true, areas: [] } }) => {
                     <tr onClick={()=>setOpenBrand(openBrand===f.name?null:f.name)} className={`cursor-pointer ${isDarkMode?'hover:bg-slate-700/30':'hover:bg-slate-50'} ${openBrand===f.name?(isDarkMode?'bg-slate-700/40':'bg-blue-50/50'):''}`}>
                       <td className={`px-3 py-2.5 font-semibold ${strong}`}><ChevronDown className={`w-3.5 h-3.5 inline ml-1 transition-transform ${openBrand===f.name?'rotate-180':''}`}/>{f.name}</td>
                       <td className="px-3 py-2.5">{spark(f.months)}</td>
-                      <td className="px-3 py-2.5 tabular-nums font-bold whitespace-nowrap">{formatShort(f.v)} <span className={`text-xs font-normal ${muted}`}>{total?`${(f.v/total*100).toFixed(1)}%`:''}</span></td>
-                      <td className="px-3 py-2.5 tabular-nums">{money(f.delta)}</td>
+                      <td className="px-3 py-2.5 tabular-nums font-bold whitespace-nowrap cursor-help" title={`מכירות ${f.name} ב${periodLabel}, לפני מע״מ: ${formatCurrency(f.v)}${f.prevV ? ` · בתקופה המקבילה: ${formatCurrency(f.prevV)}` : ''}`}>{formatShort(f.v)} <span className={`text-xs font-normal ${muted}`}>{total?`${(f.v/total*100).toFixed(1)}%`:''}</span></td>
+                      <td className="px-3 py-2.5 tabular-nums cursor-help" title={f.delta==null ? 'אין נתונים לתקופה הקודמת' : `${formatCurrency(f.v)} עכשיו מול ${formatCurrency(f.prevV)} בתקופה המקבילה`}>{money(f.delta)}</td>
                       <td className="px-3 py-2.5 tabular-nums">{pct(f.change)}</td>
                       <td className="px-3 py-2.5 tabular-nums" title={`מבוסס על ${Math.round(f.marginCoverage)}% מהמכירות שיש להן עלות ממוצעת`}>{f.margin!=null ? `${f.margin.toFixed(0)}%` : '—'}{f.margin!=null && f.marginCoverage<80 ? <span className={`text-[10px] ${muted}`}> ({Math.round(f.marginCoverage)}% עם עלות)</span> : null}</td>
                       <td className="px-3 py-2.5 tabular-nums" title={f.prevMargin!=null ? `בתקופה הקודמת: ${f.prevMargin.toFixed(1)}% (העלות אז מוערכת לפי שינוי מחיר הספק בחשבוניות)` : ''}>{f.marginDelta==null ? <span className={muted}>—</span> : <span className={`font-semibold ${f.marginDelta < -3 ? 'text-red-500' : f.marginDelta > 3 ? 'text-emerald-500' : ''}`} dir="ltr">{f.marginDelta>0?'+':''}{f.marginDelta.toFixed(1)} נק׳</span>}</td>
-                      <td className="px-3 py-2.5 tabular-nums">{f.skus}</td>
-                      <td className="px-3 py-2.5 tabular-nums">{f.customers}</td>
-                      <td className="px-3 py-2.5 tabular-nums">{f.stockV ? formatShort(f.stockV) : '—'}</td>
-                      <td className="px-3 py-2.5 tabular-nums">{f.coverMonths!=null ? `${f.coverMonths.toFixed(1)} ח׳` : '—'}</td>
+                      <td className="px-3 py-2.5 tabular-nums cursor-help" title="כמה מק״טים שונים של המותג נמכרו בתקופה">{f.skus}</td>
+                      <td className="px-3 py-2.5 tabular-nums cursor-help" title="לכמה לקוחות שונים נמכר המותג בתקופה">{f.customers}</td>
+                      <td className="px-3 py-2.5 tabular-nums cursor-help" title="שווי המלאי של המותג היום, לפי העלות הממוצעת בכרטיס הפריט">{f.stockV ? formatShort(f.stockV) : '—'}</td>
+                      <td className="px-3 py-2.5 tabular-nums cursor-help" title="לכמה חודשים המלאי הנוכחי מספיק, בקצב המכירות של התקופה שנבחרה">{f.coverMonths!=null ? `${f.coverMonths.toFixed(1)} ח׳` : '—'}</td>
                       <td className="px-3 py-2.5"><div className="flex flex-wrap gap-1">{f.flags.length ? f.flags.map(k => <span key={k} title={FLAGS[k].why} className={`text-[11px] font-bold px-1.5 py-0.5 rounded whitespace-nowrap ${FLAGS[k].cls}`}>{FLAGS[k].label}</span>) : <span className={`text-[11px] ${isDarkMode?'text-emerald-300':'text-emerald-700'}`}>תקין</span>}</div></td>
                     </tr>
                     {openBrand===f.name && (
@@ -9618,16 +9618,16 @@ const App = ({ access = { full: true, areas: [] } }) => {
                           </div>
                           <div>
                             <p className={`text-xs font-bold mb-1.5 ${strong}`}>מוצרים מובילים</p>
-                            {f.topProducts.map(p => <div key={p.k} className="flex justify-between gap-2 text-xs py-0.5"><span className="truncate" title={p.n}>{p.n}</span><b className="tabular-nums shrink-0">{formatShort(p.v)}</b></div>)}
+                            {f.topProducts.map(p => <div key={p.k} className="flex justify-between gap-2 text-xs py-0.5"><span className="truncate" title={`${p.n} · ${p.k}`}>{p.n}</span><b className="tabular-nums shrink-0 cursor-help" title={`מכירות המוצר ב${periodLabel}, לפני מע״מ: ${formatCurrency(p.v)} · ${Math.round(p.q).toLocaleString()} יח׳${p.q>0 ? ` · ממוצע ${formatCurrency(p.v/p.q)} ליח׳` : ''} · ${f.v ? (p.v/f.v*100).toFixed(0) : 0}% ממכירות ${f.name}`}>{formatShort(p.v)}</b></div>)}
                           </div>
                           <div>
                             <p className={`text-xs font-bold mb-1.5 ${strong}`}>לקוחות מובילים</p>
-                            {f.topCustomers.map(c => <div key={c.c} className="flex justify-between gap-2 text-xs py-0.5"><span className="truncate" title={c.c}>{c.c}</span><b className="tabular-nums shrink-0">{formatShort(c.v)}</b></div>)}
+                            {f.topCustomers.map(c => <div key={c.c} className="flex justify-between gap-2 text-xs py-0.5"><span className="truncate" title={c.c}>{c.c}</span><b className="tabular-nums shrink-0 cursor-help" title={`${c.c} קנה מוצרי ${f.name} ב${periodLabel} ב-${formatCurrency(c.v)} לפני מע״מ · ${f.v ? (c.v/f.v*100).toFixed(0) : 0}% ממכירות המותג`}>{formatShort(c.v)}</b></div>)}
                           </div>
                           <div>
                             <p className={`text-xs font-bold mb-1.5 ${strong}`}>הפסיקו לקנות את המותג{f.stoppedCount ? ` (${f.stoppedCount})` : ''}</p>
                             <p className={`text-[11px] mb-1 ${muted}`}>קנו בתקופה הקודמת, לא קנו בתקופה הזו · הסכום = כמה קנו אז</p>
-                            {!prevOk ? <p className={`text-xs ${muted}`}>אין נתונים לתקופה הקודמת.</p> : f.stoppedCustomers.length ? f.stoppedCustomers.map(c => <div key={c.c} className="flex justify-between gap-2 text-xs py-0.5"><span className="truncate" title={c.c}>{c.c}</span><b className="tabular-nums shrink-0">{formatShort(c.v)}</b></div>) : <p className={`text-xs ${muted}`}>אין — כל הלקוחות ממשיכים לקנות 👍</p>}
+                            {!prevOk ? <p className={`text-xs ${muted}`}>אין נתונים לתקופה הקודמת.</p> : f.stoppedCustomers.length ? f.stoppedCustomers.map(c => <div key={c.c} className="flex justify-between gap-2 text-xs py-0.5"><span className="truncate" title={c.c}>{c.c}</span><b className="tabular-nums shrink-0 cursor-help" title={`${c.c} קנה מוצרי ${f.name} ב-${formatCurrency(c.v)} ב${isoToMonthKey(yearWindow.prevFrom)} – ${isoToMonthKey(yearWindow.prevTo)}, ובתקופה הנוכחית לא קנה מהמותג בכלל`}>{formatShort(c.v)}</b></div>) : <p className={`text-xs ${muted}`}>אין — כל הלקוחות ממשיכים לקנות 👍</p>}
                           </div>
                         </div>
                       </td></tr>
