@@ -2491,8 +2491,8 @@ const useTableSort = () => {
     </button>
   );
   // <th> for real tables
-  const sortTh = (id, key, label, { className = 'px-4 py-3', firstDir = 'asc', style } = {}) => (
-    <th key={key} className={className} style={style} aria-sort={ariaSort(id, key)}>{sortButton(id, key, label, firstDir)}</th>
+  const sortTh = (id, key, label, { className = 'px-4 py-3', firstDir = 'asc', style, title } = {}) => (
+    <th key={key} className={className} style={style} title={title} aria-sort={ariaSort(id, key)}>{sortButton(id, key, label, firstDir)}</th>
   );
   // header cell for div-grid "tables"
   const sortHead = (id, key, label, { className = '', firstDir = 'asc' } = {}) => (
@@ -9267,13 +9267,31 @@ const App = ({ access = { full: true, areas: [] } }) => {
   const [salesViewMode, setSalesViewMode] = useState('overview'); // 'overview' | 'transactions' | 'byProduct' | 'returns' | 'brands'
   const [openBrand, setOpenBrand] = useState(null);
   // Last 12 months vs the 12 before — for returns and brands
-  const yearWindow = useMemo(() => { const now = Date.now(); const iso = (ms) => new Date(ms).toISOString().slice(0,10); return { from: iso(now - 365*DAY_MS), to: iso(now), prevFrom: iso(now - 730*DAY_MS) }; }, []);
-  const returnsData = useMemo(() => salesViewMode==='returns' ? returnsAnalysis(procSalesLines, { fromIso: yearWindow.from, toIso: yearWindow.to, prevFromIso: yearWindow.prevFrom }) : null, [salesViewMode, procSalesLines, yearWindow]);
+  // The window for brands / returns: the date filter's months; untouched (full range) = the last 12 months.
+  // The comparison is the same window one year earlier.
+  const yearWindow = useMemo(() => {
+    const iso = (ms) => new Date(ms).toISOString().slice(0,10), today = iso(Date.now());
+    const back = (d) => `${Number(d.slice(0,4))-1}${d.slice(4)}`;
+    const keyIso = (k, end) => { const [m, y] = String(k||'').split('-'); const mi = HebrewMonthsReverse[m]; if (!mi || !y) return null; const yy = 2000 + Number(y);
+      return end ? new Date(Date.UTC(yy, mi, 0)).toISOString().slice(0,10) : `${yy}-${String(mi).padStart(2,'0')}-01`; };
+    const untouched = !dateFilter.start || !dateFilter.end || (availableDates.length && dateFilter.start === availableDates[0] && dateFilter.end === availableDates[availableDates.length-1]);
+    let from = untouched ? iso(Date.now() - 364*DAY_MS) : keyIso(dateFilter.start, false);
+    let to = untouched ? today : keyIso(dateFilter.end, true);
+    if (!from || !to) { from = iso(Date.now() - 364*DAY_MS); to = today; }
+    if (to > today) to = today;
+    if (from > to) from = to;
+    return { from, to, prevFrom: back(from), prevTo: back(to), untouched };
+  }, [dateFilter, availableDates]);
+  // supplier invoice lines — for how costs moved between the two periods (brands margin)
+  const [brandPurchLines, setBrandPurchLines] = useState(null);
+  useEffect(() => { if (salesViewMode==='brands' && brandPurchLines===null) idbGet('procPurchaseLines').then(v => setBrandPurchLines(Array.isArray(v) ? v : [])).catch(() => setBrandPurchLines([])); }, [salesViewMode, brandPurchLines]);
+  const returnsData = useMemo(() => salesViewMode==='returns' ? returnsAnalysis(procSalesLines, { fromIso: yearWindow.from, toIso: yearWindow.to, prevFromIso: yearWindow.prevFrom, prevToIso: yearWindow.prevTo }) : null, [salesViewMode, procSalesLines, yearWindow]);
   const brandsData = useMemo(() => {
     if (salesViewMode!=='brands') return null;
     let stock = {}; try { stock = JSON.parse(localStorage.getItem('procurementStock')||'{}'); } catch { /* none */ }
-    return brandsAnalysis(procSalesLines, { itemsExtra: itemsExtraApp, stock, fromIso: yearWindow.from, toIso: yearWindow.to, prevFromIso: yearWindow.prevFrom });
-  }, [salesViewMode, procSalesLines, itemsExtraApp, yearWindow]);
+    return brandsAnalysis(procSalesLines, { itemsExtra: itemsExtraApp, stock, fromIso: yearWindow.from, toIso: yearWindow.to, prevFromIso: yearWindow.prevFrom, prevToIso: yearWindow.prevTo, purchaseLines: brandPurchLines || [] });
+  }, [salesViewMode, procSalesLines, itemsExtraApp, yearWindow, brandPurchLines]);
+  const [brandFlag, setBrandFlag] = useState('');
   const [productAbcFilter, setProductAbcFilter] = useState('all'); // 'all'|'A'|'B'|'C'
   const [productSortConfig, setProductSortConfig] = useState({ key:'totalRev', direction:'desc' });
   const sortedProductAggregates = useMemo(() => {
@@ -9411,6 +9429,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
   const appSort = useTableSort();
 
   // ══ Sales: returns & credits (last 12 months) ══
+  const periodLabel = yearWindow.untouched ? '12 חודשים אחרונים' : `${isoToMonthKey(yearWindow.from)} – ${isoToMonthKey(yearWindow.to)}`;
   const renderReturns = (r) => {
     const muted = isDarkMode?'text-slate-400':'text-slate-500';
     const strong = isDarkMode?'text-slate-100':'text-slate-800';
@@ -9431,7 +9450,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
           {[
             ['החזרות סחורה', formatShort(r.goods), `${pctOf(r.goods, r.sold).toFixed(1)}% מהמכירות`],
             ['זיכויים כספיים', formatShort(r.money), 'הנחות בדיעבד ותיקוני מחיר'],
-            ['סה״כ זיכויים', `${rate.toFixed(1)}%`, r.prevSold ? `שנה קודמת: ${prevRate.toFixed(1)}%` : '12 חודשים אחרונים'],
+            ['סה״כ זיכויים', `${rate.toFixed(1)}%`, r.prevSold ? `שנה קודמת: ${prevRate.toFixed(1)}%` : periodLabel],
             ['מוצרים עם אחוז החזרה גבוה', String(r.products.filter(flagged).length), '5% ומעלה, לפחות 3 יח׳'],
           ].map(([l, v, sub]) => (
             <div key={l} className={`${box} p-4`}><p className={`text-xs ${muted}`}>{l}</p><p className={`text-2xl font-bold mt-1 ${strong}`}>{v}</p><p className={`text-xs mt-0.5 ${muted}`}>{sub}</p></div>
@@ -9512,7 +9531,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
             </div>
           </div>
         </div>
-        <p className={`text-xs ${muted}`}>12 חודשים אחרונים ({isoToDisplay(yearWindow.from)}–{isoToDisplay(yearWindow.to)}), מחשבוניות Priority. חשבוניות מבוטלות וחשבוניות הזיכוי שמבטלות אותן לא נכללות.</p>
+        <p className={`text-xs ${muted}`}>{periodLabel} ({isoToDisplay(yearWindow.from)}–{isoToDisplay(yearWindow.to)}) מול אותה תקופה שנה קודמת — לפי טווח התאריכים בסינון. מחשבוניות Priority. חשבוניות מבוטלות וחשבוניות הזיכוי שמבטלות אותן לא נכללות.</p>
       </div>
     );
   };
@@ -9521,46 +9540,79 @@ const App = ({ access = { full: true, areas: [] } }) => {
   const renderBrands = (list) => {
     const muted = isDarkMode?'text-slate-400':'text-slate-500';
     const strong = isDarkMode?'text-slate-100':'text-slate-800';
-    const box = `rounded-2xl border overflow-hidden ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`;
+    const box = `rounded-2xl border overflow-hidden ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200/80'}`;
     const head = `text-[11px] font-semibold sticky top-0 z-10 ${isDarkMode?'bg-slate-900 text-slate-400':'bg-slate-100 text-slate-500'}`;
-    const th = (k, l, d) => appSort.sortTh('brands', k, l, { className:'px-4 py-2.5', firstDir: d||'asc' });
-    const rows = appSort.sortRows('brands', list);
-    const total = list.reduce((a,f) => a + f.v, 0);
+    const th = (k, l, d, title) => appSort.sortTh('brands', k, l, { className:'px-3 py-2.5', firstDir: d||'asc', title });
+    const FLAGS = {
+      excess: { label:'מלאי עודף', cls: isDarkMode?'bg-orange-500/15 text-orange-300':'bg-orange-50 text-orange-700', why:'מספיק ליותר מ-12 חודשים והמכירות יורדות — מועמד למבצע או לעצירת הזמנות' },
+      margin: { label:'רווח נשחק', cls: isDarkMode?'bg-red-500/15 text-red-300':'bg-red-50 text-red-700', why:'הרווח הגולמי ירד ביותר מ-3 נקודות מול התקופה הקודמת — אולי הספק העלה מחיר והמחיר ללקוחות לא עודכן' },
+      short: { label:'צומח, מלאי נמוך', cls: isDarkMode?'bg-blue-500/15 text-blue-300':'bg-blue-50 text-blue-700', why:'המכירות עלו ביותר מ-20% והמלאי מספיק לפחות מחודשיים — סיכון לחוסר' },
+    };
+    const flagCounts = Object.fromEntries(Object.keys(FLAGS).map(k => [k, list.filter(f => f.flags.includes(k)).length]));
+    const okCount = list.filter(f => !f.flags.length).length;
+    const shown = brandFlag==='ok' ? list.filter(f => !f.flags.length) : brandFlag ? list.filter(f => f.flags.includes(brandFlag)) : list;
+    const rows = appSort.sortRows('brands', shown);
+    const total = list.reduce((a,f) => a + f.v, 0), prevTotal = list.reduce((a,f) => a + f.prevV, 0);
+    const prevOk = list.some(f => f.change != null || f.delta != null);
     const general = list.filter(f => /ללא משפחה|כללית/.test(f.name)).reduce((a,f) => a + f.v, 0);
-    const pct = (v) => v==null ? '—' : <span className={`font-semibold ${v>0?'text-emerald-500':v<0?'text-red-500':''}`}>{v>0?'+':''}{v.toFixed(0)}%</span>;
+    const pct = (v) => v==null ? <span className={muted}>—</span> : <span className={`font-semibold ${v>0?'text-emerald-500':v<0?'text-red-500':''}`} dir="ltr">{v>0?'+':''}{v.toFixed(0)}%</span>;
+    const money = (v) => v==null ? <span className={muted}>—</span> : <span className={`font-semibold ${v>0?'text-emerald-500':v<0?'text-red-500':''}`} dir="ltr">{v>0?'+':v<0?'−':''}{formatShort(Math.abs(v))}</span>;
+    const spark = (ms) => { const v = ms.map(x => x.v); if (v.length < 3) return null; const max = Math.max(...v) || 1, W = 64, H = 18;
+      const pts = v.map((x, i) => `${(W - i / (v.length - 1) * W).toFixed(1)},${(H - 2 - x / max * (H - 4)).toFixed(1)}`).join(' ');
+      return <svg width={W} height={H} aria-hidden="true"><polyline points={pts} fill="none" stroke="#2563eb" strokeWidth="1.5" strokeLinejoin="round"/></svg>; };
+    const chipBtn = (k, label, n, cls) => (
+      <button key={k||'all'} type="button" aria-pressed={brandFlag===k} onClick={()=>setBrandFlag(k)}
+        className={`text-xs px-2.5 py-1 rounded-full border font-semibold ${brandFlag===k ? 'bg-slate-900 text-white border-slate-900' : (isDarkMode?'border-slate-600 text-slate-300':'border-slate-200 text-slate-600 bg-white')}`}>
+        {cls && <span className={`inline-block w-1.5 h-1.5 rounded-full ml-1.5 align-middle ${cls}`}/>}{label} <span className="opacity-70 tabular-nums">{n}</span>
+      </button>
+    );
     return (
       <div className="space-y-4">
         {!Object.keys(itemsExtraApp).length && <p className={`text-sm ${muted}`}>משפחות המוצר מגיעות מכרטיס הפריט ב-Priority — יופיעו אחרי הסנכרון הבא.</p>}
         <div className={box}>
-          <div className={`px-5 py-3 border-b flex flex-wrap items-baseline gap-3 ${isDarkMode?'border-slate-700':'border-slate-100'}`}>
-            <h3 className={`font-bold text-sm ${strong}`}>מותגים / משפחות מוצר — 12 חודשים אחרונים</h3>
-            <span className={`text-xs ${muted}`}>{general>0 ? `${Math.round(general/total*100)}% מהמכירות במשפחות כלליות / ללא משפחה — שווה לסווג ב-Priority` : ''}</span>
+          <div className={`px-4 py-3 border-b space-y-2 ${isDarkMode?'border-slate-700':'border-slate-100'}`}>
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+              <h3 className={`font-bold text-[15px] ${strong}`}>מותגים / משפחות מוצר</h3>
+              <span className={`text-xs ${muted}`}>{periodLabel} מול {isoToMonthKey(yearWindow.prevFrom)} – {isoToMonthKey(yearWindow.prevTo)} · לפי טווח התאריכים בסינון</span>
+              <span className={`text-xs mr-auto ${muted}`}>סה״כ <b className={strong}>{formatShort(total)}</b>{prevOk && prevTotal>0 ? <> · {pct((total/prevTotal-1)*100)} ({money(total-prevTotal)})</> : null}</span>
+            </div>
+            {!prevOk && list.length>0 && <p className={`text-xs ${isDarkMode?'text-amber-300':'text-amber-700'}`}>אין נתוני מכירות לכל התקופה הקודמת, אז ההשוואה לא מוצגת (כדי לא להציג אחוז מנופח).</p>}
+            <div className="flex flex-wrap gap-1.5">
+              {chipBtn('', 'הכל', list.length)}
+              {Object.entries(FLAGS).filter(([k]) => flagCounts[k]).map(([k, f]) => chipBtn(k, f.label, flagCounts[k], k==='excess'?'bg-orange-500':k==='margin'?'bg-red-500':'bg-blue-500'))}
+              {okCount < list.length && chipBtn('ok', 'תקין', okCount, 'bg-emerald-500')}
+            </div>
           </div>
-          <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
-            <table className={`w-full text-sm text-right min-w-[900px] ${isDarkMode?'text-slate-300':'text-slate-600'}`}>
-              <thead className={head}><tr>{th('name','משפחה')}{th('v','מכירות','desc')}{th('change','מול שנה קודמת','desc')}{th('margin','רווח גולמי','desc')}{th('skus','פריטים','desc')}{th('customers','לקוחות','desc')}{th('stockV','מלאי (עלות)','desc')}{th('coverMonths','מספיק ל-','desc')}</tr></thead>
+          <div className="overflow-x-auto max-h-[560px] overflow-y-auto">
+            <table className={`w-full text-sm text-right min-w-[1100px] ${isDarkMode?'text-slate-300':'text-slate-600'}`}>
+              <thead className={head}><tr>{th('name','משפחה')}<th className="px-3 py-2.5">מגמה</th>{th('v','מכירות','desc')}{th('delta','שינוי ב-₪','desc','כמה שקלים יותר / פחות מהתקופה המקבילה')}{th('change','שינוי %','desc')}{th('margin','רווח גולמי','desc')}{th('marginDelta','שינוי ברווח','asc','בנקודות אחוז מול התקופה הקודמת')}{th('skus','פריטים','desc')}{th('customers','לקוחות','desc')}{th('stockV','מלאי (עלות)','desc')}{th('coverMonths','מספיק ל-','desc')}<th className="px-3 py-2.5">שים לב</th></tr></thead>
               <tbody className={`divide-y ${isDarkMode?'divide-slate-700/50':'divide-slate-100'}`}>
                 {rows.map(f => (
                   <React.Fragment key={f.name}>
                     <tr onClick={()=>setOpenBrand(openBrand===f.name?null:f.name)} className={`cursor-pointer ${isDarkMode?'hover:bg-slate-700/30':'hover:bg-slate-50'} ${openBrand===f.name?(isDarkMode?'bg-slate-700/40':'bg-blue-50/50'):''}`}>
-                      <td className={`px-4 py-2.5 font-semibold ${strong}`}><ChevronDown className={`w-3.5 h-3.5 inline ml-1 transition-transform ${openBrand===f.name?'rotate-180':''}`}/>{f.name}</td>
-                      <td className="px-4 py-2.5 tabular-nums font-bold">{formatShort(f.v)} <span className={`text-xs font-normal ${muted}`}>{total?`${(f.v/total*100).toFixed(1)}%`:''}</span></td>
-                      <td className="px-4 py-2.5 tabular-nums">{pct(f.change)}</td>
-                      <td className="px-4 py-2.5 tabular-nums" title={`מבוסס על ${Math.round(f.marginCoverage)}% מהמכירות שיש להן עלות ממוצעת`}>{f.margin!=null ? `${f.margin.toFixed(0)}%` : '—'}{f.margin!=null && f.marginCoverage<80 ? <span className={`text-[10px] ${muted}`}> (חלקי)</span> : null}</td>
-                      <td className="px-4 py-2.5 tabular-nums">{f.skus}</td>
-                      <td className="px-4 py-2.5 tabular-nums">{f.customers}</td>
-                      <td className="px-4 py-2.5 tabular-nums">{f.stockV ? formatShort(f.stockV) : '—'}</td>
-                      <td className="px-4 py-2.5 tabular-nums">{f.coverMonths!=null ? `${f.coverMonths.toFixed(1)} ח׳` : '—'}</td>
+                      <td className={`px-3 py-2.5 font-semibold ${strong}`}><ChevronDown className={`w-3.5 h-3.5 inline ml-1 transition-transform ${openBrand===f.name?'rotate-180':''}`}/>{f.name}</td>
+                      <td className="px-3 py-2.5">{spark(f.months)}</td>
+                      <td className="px-3 py-2.5 tabular-nums font-bold whitespace-nowrap">{formatShort(f.v)} <span className={`text-xs font-normal ${muted}`}>{total?`${(f.v/total*100).toFixed(1)}%`:''}</span></td>
+                      <td className="px-3 py-2.5 tabular-nums">{money(f.delta)}</td>
+                      <td className="px-3 py-2.5 tabular-nums">{pct(f.change)}</td>
+                      <td className="px-3 py-2.5 tabular-nums" title={`מבוסס על ${Math.round(f.marginCoverage)}% מהמכירות שיש להן עלות ממוצעת`}>{f.margin!=null ? `${f.margin.toFixed(0)}%` : '—'}{f.margin!=null && f.marginCoverage<80 ? <span className={`text-[10px] ${muted}`}> ({Math.round(f.marginCoverage)}% עם עלות)</span> : null}</td>
+                      <td className="px-3 py-2.5 tabular-nums" title={f.prevMargin!=null ? `בתקופה הקודמת: ${f.prevMargin.toFixed(1)}% (העלות אז מוערכת לפי שינוי מחיר הספק בחשבוניות)` : ''}>{f.marginDelta==null ? <span className={muted}>—</span> : <span className={`font-semibold ${f.marginDelta < -3 ? 'text-red-500' : f.marginDelta > 3 ? 'text-emerald-500' : ''}`} dir="ltr">{f.marginDelta>0?'+':''}{f.marginDelta.toFixed(1)} נק׳</span>}</td>
+                      <td className="px-3 py-2.5 tabular-nums">{f.skus}</td>
+                      <td className="px-3 py-2.5 tabular-nums">{f.customers}</td>
+                      <td className="px-3 py-2.5 tabular-nums">{f.stockV ? formatShort(f.stockV) : '—'}</td>
+                      <td className="px-3 py-2.5 tabular-nums">{f.coverMonths!=null ? `${f.coverMonths.toFixed(1)} ח׳` : '—'}</td>
+                      <td className="px-3 py-2.5"><div className="flex flex-wrap gap-1">{f.flags.length ? f.flags.map(k => <span key={k} title={FLAGS[k].why} className={`text-[11px] font-bold px-1.5 py-0.5 rounded whitespace-nowrap ${FLAGS[k].cls}`}>{FLAGS[k].label}</span>) : <span className={`text-[11px] ${isDarkMode?'text-emerald-300':'text-emerald-700'}`}>תקין</span>}</div></td>
                     </tr>
                     {openBrand===f.name && (
-                      <tr><td colSpan={8} className={`px-4 py-4 ${isDarkMode?'bg-slate-900/40':'bg-slate-50'}`}>
-                        <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+                      <tr><td colSpan={12} className={`px-4 py-4 ${isDarkMode?'bg-slate-900/40':'bg-slate-50'}`}>
+                        {f.flags.length>0 && <ul className="mb-3 space-y-1">{f.flags.map(k => <li key={k} className="text-xs"><span className={`font-bold px-1.5 py-0.5 rounded ${FLAGS[k].cls}`}>{FLAGS[k].label}</span> <span className={muted}>{FLAGS[k].why}</span></li>)}</ul>}
+                        <div className="grid grid-cols-1 xl:grid-cols-4 gap-4">
                           <div className="xl:col-span-1" style={{height:160}} dir="ltr">
                             <ResponsiveContainer width="100%" height="100%">
                               <ComposedChart data={f.months.map(x => ({ ...x, label: isoToMonthKey(x.m + '-01') }))} margin={{top:4,right:4,left:0,bottom:0}}>
                                 <XAxis dataKey="label" tick={{fontSize:10}}/><YAxis tick={{fontSize:10}} tickFormatter={v=>formatShort(v)}/>
                                 <RechartsTooltip formatter={(v)=>[formatShort(v),'מכירות']}/>
-                                <Bar dataKey="v" fill="#1F5FBF" isAnimationActive={false}/>
+                                <Bar dataKey="v" fill="#2563eb" isAnimationActive={false}/>
                               </ComposedChart>
                             </ResponsiveContainer>
                           </div>
@@ -9572,6 +9624,11 @@ const App = ({ access = { full: true, areas: [] } }) => {
                             <p className={`text-xs font-bold mb-1.5 ${strong}`}>לקוחות מובילים</p>
                             {f.topCustomers.map(c => <div key={c.c} className="flex justify-between gap-2 text-xs py-0.5"><span className="truncate" title={c.c}>{c.c}</span><b className="tabular-nums shrink-0">{formatShort(c.v)}</b></div>)}
                           </div>
+                          <div>
+                            <p className={`text-xs font-bold mb-1.5 ${strong}`}>הפסיקו לקנות את המותג{f.stoppedCount ? ` (${f.stoppedCount})` : ''}</p>
+                            <p className={`text-[11px] mb-1 ${muted}`}>קנו בתקופה הקודמת, לא קנו בתקופה הזו · הסכום = כמה קנו אז</p>
+                            {!prevOk ? <p className={`text-xs ${muted}`}>אין נתונים לתקופה הקודמת.</p> : f.stoppedCustomers.length ? f.stoppedCustomers.map(c => <div key={c.c} className="flex justify-between gap-2 text-xs py-0.5"><span className="truncate" title={c.c}>{c.c}</span><b className="tabular-nums shrink-0">{formatShort(c.v)}</b></div>) : <p className={`text-xs ${muted}`}>אין — כל הלקוחות ממשיכים לקנות 👍</p>}
+                          </div>
                         </div>
                       </td></tr>
                     )}
@@ -9581,7 +9638,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
             </table>
           </div>
         </div>
-        <p className={`text-xs ${muted}`}>רווח גולמי לפי העלות הממוצעת בכרטיס הפריט. "מספיק ל-" = שווי המלאי חלקי עלות המכירות החודשית. לחיצה על משפחה פותחת גרף, מוצרים ולקוחות.</p>
+        <p className={`text-xs ${muted}`}>{general>0 ? `${Math.round(general/total*100)}% מהמכירות במשפחות כלליות / ללא משפחה — שווה לסווג ב-Priority. ` : ''}רווח גולמי לפי העלות הממוצעת בכרטיס הפריט; העלות בתקופה הקודמת מוערכת לפי שינוי מחיר הספק בחשבוניות הרכש. "מספיק ל-" = שווי המלאי חלקי עלות המכירות החודשית בתקופה שנבחרה.</p>
       </div>
     );
   };

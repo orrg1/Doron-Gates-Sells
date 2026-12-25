@@ -1325,14 +1325,14 @@ export const orderCalendar = (products = [], { now = Date.now(), monthsToStock =
 // ─── Returns & credits (sales invoice lines) ───
 // Goods returns = product lines with negative quantity. Money-only credits = negative
 // value lines without a product quantity (after-the-fact discounts, price corrections).
-export const returnsAnalysis = (lines = [], { fromIso, toIso, prevFromIso } = {}) => {
+export const returnsAnalysis = (lines = [], { fromIso, toIso, prevFromIso, prevToIso = null } = {}) => {
   const inWin = (d) => d >= fromIso && d <= toIso;
   const prod = {}, cust = {}, inv = {}, months = {};
   let sold = 0, goods = 0, money = 0, prevGoods = 0, prevMoney = 0, prevSold = 0;
   const corrPending = [];
   const kinds = creditKinds(lines.filter(l => l.d >= (prevFromIso || fromIso)));
   lines.forEach(l => {
-    const isPrev = prevFromIso && l.d >= prevFromIso && l.d < fromIso;
+    const isPrev = prevFromIso && l.d >= prevFromIso && (prevToIso ? l.d <= prevToIso : l.d < fromIso);
     if (!inWin(l.d) && !isPrev) return;
     // an invoice cancelled and issued again: neither a return nor a second sale
     const corr = kinds.get(l);
@@ -1365,19 +1365,39 @@ export const returnsAnalysis = (lines = [], { fromIso, toIso, prevFromIso } = {}
 };
 
 // ─── Brands (product families) ───
-export const brandsAnalysis = (lines = [], { itemsExtra = {}, stock = {}, fromIso, toIso, prevFromIso } = {}) => {
+export const brandsAnalysis = (lines = [], { itemsExtra = {}, stock = {}, fromIso, toIso, prevFromIso, prevToIso = null, purchaseLines = [], dataFrom = null } = {}) => {
+  // prevToIso: end of the comparison period (default: the day before fromIso)
+  const prevTo = prevToIso || fromIso;
+  const inPrev = (d) => prevFromIso && d >= prevFromIso && (prevToIso ? d <= prevToIso : d < fromIso);
+  // the comparison only means something if the sales data reaches back to its start
+  const firstLine = dataFrom || lines.reduce((m, l) => (!l.x && l.d && (!m || l.d < m) ? l.d : m), '');
+  const prevCovered = !!prevFromIso && !!firstLine && firstLine <= addDaysIso(prevFromIso, 7);
+  const DAY = 86400000;
+  const months = Math.max(1, (Date.parse(toIso) - Date.parse(fromIso) + DAY) / DAY / 30.44);
+  // cost in the comparison period, estimated: today's average (landed) cost × how the supplier price (₪) moved between the periods
+  const buy = {};
+  purchaseLines.forEach(l => {
+    if (l.junk || !l.k || !(l.q > 0) || !(l.p > 0)) return;
+    const per = l.d >= fromIso && l.d <= toIso ? 'cur' : inPrev(l.d) ? 'prev' : null; if (!per) return;
+    const b = (buy[l.k] ||= { cur: { v: 0, q: 0 }, prev: { v: 0, q: 0 } }); b[per].v += l.p * (l.rate || 1) * l.q; b[per].q += l.q;
+  });
+  const prevCostOf = (k, ac) => { const b = buy[k]; if (!b || !b.cur.q || !b.prev.q) return ac; return ac * ((b.prev.v / b.prev.q) / (b.cur.v / b.cur.q)); };
   const fam = {};
   const famOf = (k) => (itemsExtra[k]?.fam || '').trim() || 'ללא משפחה';
   lines.forEach(l => {
     if (l.x || !l.k) return;
-    const cur = l.d >= fromIso && l.d <= toIso, prev = prevFromIso && l.d >= prevFromIso && l.d < fromIso;
+    const cur = l.d >= fromIso && l.d <= toIso, prev = inPrev(l.d);
     if (!cur && !prev) return;
-    const f = (fam[famOf(l.k)] ||= { name: famOf(l.k), v: 0, q: 0, prevV: 0, cost: 0, costedV: 0, skus: new Set(), cust: {}, months: {}, prod: {} });
-    if (prev) { f.prevV += l.v; return; }
-    f.v += l.v; f.q += l.q; f.skus.add(l.k); f.cust[l.c] = (f.cust[l.c] || 0) + l.v;
+    const f = (fam[famOf(l.k)] ||= { name: famOf(l.k), v: 0, q: 0, prevV: 0, cost: 0, costedV: 0, prevCost: 0, prevCostedV: 0, skus: new Set(), cust: {}, prevCust: {}, months: {}, prod: {} });
+    const ac = itemsExtra[l.k]?.avgCost;
+    if (prev) {
+      f.prevV += l.v; if (l.c) f.prevCust[l.c] = (f.prevCust[l.c] || 0) + l.v;
+      if (ac > 0) { f.prevCost += prevCostOf(l.k, ac) * l.q; f.prevCostedV += l.v; }
+      return;
+    }
+    f.v += l.v; f.q += l.q; f.skus.add(l.k); if (l.c) f.cust[l.c] = (f.cust[l.c] || 0) + l.v;
     const m = l.d.slice(0, 7); f.months[m] = (f.months[m] || 0) + l.v;
     const pr = (f.prod[l.k] ||= { k: l.k, n: l.n, v: 0, q: 0 }); pr.v += l.v; pr.q += l.q;
-    const ac = itemsExtra[l.k]?.avgCost;
     if (ac > 0) { f.cost += ac * l.q; f.costedV += l.v; }
   });
   // stock value by family (average cost)
@@ -1386,13 +1406,30 @@ export const brandsAnalysis = (lines = [], { itemsExtra = {}, stock = {}, fromIs
     const f = fam[n]; if (!f) return;
     f.stockV = (f.stockV || 0) + (ac > 0 ? q * ac : 0);
   });
-  return Object.values(fam).filter(f => f.v || f.prevV).map(f => ({
-    name: f.name, v: f.v, q: f.q, prevV: f.prevV, change: f.prevV > 0 ? (f.v / f.prevV - 1) * 100 : null,
-    margin: f.costedV > 0 ? (1 - f.cost / f.costedV) * 100 : null, marginCoverage: f.v > 0 ? f.costedV / f.v * 100 : 0,
-    skus: f.skus.size, customers: Object.keys(f.cust).length, stockV: f.stockV || 0,
-    coverMonths: f.v > 0 && f.stockV ? f.stockV / ((f.cost > 0 && f.costedV > 0 ? f.cost / f.costedV * f.v : f.v) / 12) : null,
-    months: Object.entries(f.months).sort(([a], [b]) => a < b ? -1 : 1).map(([m, v]) => ({ m, v })),
-    topProducts: Object.values(f.prod).sort((a, b) => b.v - a.v).slice(0, 10),
-    topCustomers: Object.entries(f.cust).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([c, v]) => ({ c, v })),
-  })).sort((a, b) => b.v - a.v);
+  // every month of the period, also the empty ones (for the trend line)
+  const monthList = []; for (let d = new Date(fromIso.slice(0, 7) + '-01T00:00:00Z'); d.toISOString().slice(0, 10) <= toIso; d.setUTCMonth(d.getUTCMonth() + 1)) monthList.push(d.toISOString().slice(0, 7));
+  return Object.values(fam).filter(f => f.v || f.prevV).map(f => {
+    const margin = f.costedV > 0 ? (1 - f.cost / f.costedV) * 100 : null;
+    const prevMargin = prevCovered && f.prevCostedV > 0 ? (1 - f.prevCost / f.prevCostedV) * 100 : null;
+    const change = prevCovered && f.prevV > 0 ? (f.v / f.prevV - 1) * 100 : null;
+    const monthlyCost = (f.cost > 0 && f.costedV > 0 ? f.cost / f.costedV * f.v : f.v) / months;
+    const coverMonths = f.v > 0 && f.stockV ? f.stockV / monthlyCost : null;
+    const marginDelta = margin != null && prevMargin != null ? margin - prevMargin : null;
+    // what to look at
+    const flags = [];
+    if (coverMonths != null && coverMonths > 12 && (change == null ? false : change < 0)) flags.push('excess');
+    if (marginDelta != null && marginDelta < -3 && f.costedV > 0) flags.push('margin');
+    if (change != null && change > 20 && coverMonths != null && coverMonths < 2) flags.push('short');
+    const stopped = Object.entries(f.prevCust).filter(([c]) => !f.cust[c]).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([c, v]) => ({ c, v }));
+    return {
+      name: f.name, v: f.v, q: f.q, prevV: f.prevV, change, delta: prevCovered ? f.v - f.prevV : null,
+      margin, prevMargin, marginDelta, marginCoverage: f.v > 0 ? f.costedV / f.v * 100 : 0,
+      skus: f.skus.size, customers: Object.keys(f.cust).length, stockV: f.stockV || 0, coverMonths, flags,
+      months: monthList.map(m => ({ m, v: f.months[m] || 0 })),
+      topProducts: Object.values(f.prod).sort((a, b) => b.v - a.v).slice(0, 10),
+      topCustomers: Object.entries(f.cust).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([c, v]) => ({ c, v })),
+      stoppedCustomers: prevCovered ? stopped : [], stoppedCount: prevCovered ? Object.keys(f.prevCust).filter(c => !f.cust[c]).length : 0,
+    };
+  }).sort((a, b) => b.v - a.v);
 };
+const addDaysIso = (iso, n) => new Date(Date.parse(iso) + n * 86400000).toISOString().slice(0, 10);
