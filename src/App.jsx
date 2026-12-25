@@ -5426,6 +5426,7 @@ const renderProductRow = (p) => {
   const calendar = useMemo(() => orderCalendar(products, { monthsToStock, openOrders: ordersEnriched, skipSuppliers: [OWN_MADE] }), [products, monthsToStock, ordersEnriched]);
   const [calOpen, setCalOpen] = useState(null);
   const [calUrg, setCalUrg] = useState('');
+  const [prodMoreOpen, setProdMoreOpen] = useState(false);
   const renderCalendar = () => {
     const muted = isDarkMode?'text-slate-400':'text-slate-500', strong = isDarkMode?'text-slate-100':'text-slate-800';
     const box = `rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`;
@@ -7009,68 +7010,6 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
           </div>, document.body
         )}
 
-      {/* ABC-XYZ Legend */}
-      {showLegend && (
-        <div className={`rounded-2xl border p-5 animate-in fade-in slide-in-from-top-2 duration-300 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200'}`}>
-          <h3 className={`font-bold text-sm mb-4 flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}>
-            <Info className="w-4 h-4 text-blue-500"/> מקרא ניתוח ABC-XYZ
-          </h3>
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* ABC explanation */}
-            <div>
-              <p className={`text-xs font-bold uppercase tracking-wider mb-3 ${isDarkMode?'text-slate-400':'text-slate-500'}`}>ABC — לפי ערך כספי</p>
-              <div className="space-y-2">
-                {[
-                  {cls:'A', xyz:'', color:'amber', text:'~80% מסה"כ ההכנסה — פריטי ליבה. רכש קפדני, מלאי גבוה, בקרה שוטפת'},
-                  {cls:'B', xyz:'', color:'blue',  text:'~15% מסה"כ — חשוב אבל לא קריטי. רכש סדיר, מלאי סביר'},
-                  {cls:'C', xyz:'', color:'gray',  text:'~5% בלבד — שקול הפחתת סוגים, הזמנה לפי דרישה בלבד'},
-                ].map(r=>(
-                  <div key={r.cls} className="flex items-start gap-3">
-                    <span className={`px-2 py-0.5 rounded text-xs font-bold border shrink-0 mt-0.5 ${r.cls==='A'?(isDarkMode?'bg-orange-500/20 text-orange-300 border-orange-500/30':'bg-orange-50 text-orange-700 border-orange-200'):r.cls==='B'?(isDarkMode?'bg-blue-500/20 text-blue-300 border-blue-500/30':'bg-blue-50 text-blue-700 border-blue-200'):(isDarkMode?'bg-slate-600/40 text-slate-400 border-slate-600':'bg-slate-100 text-slate-500 border-slate-200')}`}>{r.cls}</span>
-                    <p className={`text-xs ${isDarkMode?'text-slate-300':'text-slate-600'}`}>{r.text}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-            {/* XYZ explanation */}
-            <div>
-              <p className={`text-xs font-bold uppercase tracking-wider mb-3 ${isDarkMode?'text-slate-400':'text-slate-500'}`}>XYZ — לפי יציבות ביקוש</p>
-              <div className="space-y-2">
-                {[
-                  {xyz:'X', color:'emerald', cv:'CV ≤ 0.5', text:'ביקוש קבוע וצפוי — ניתן להזמין אוטומטית'},
-                  {xyz:'Y', color:'amber',   cv:'CV 0.5–1.0', text:'ביקוש משתנה — דרוש מלאי בטחון גבוה יותר'},
-                  {xyz:'Z', color:'red',     cv:'CV > 1.0', text:'ביקוש אי-סדיר — הזמנה לפי דרישה, סיכון גבוה'},
-                ].map(r=>(
-                  <div key={r.xyz} className="flex items-start gap-3">
-                    <span className={`px-2 py-0.5 rounded text-xs font-bold border shrink-0 mt-0.5 ${r.xyz==='X'?(isDarkMode?'bg-emerald-500/20 text-emerald-300 border-emerald-500/30':'bg-emerald-50 text-emerald-700 border-emerald-200'):r.xyz==='Y'?(isDarkMode?'bg-orange-500/20 text-orange-300 border-orange-500/30':'bg-orange-50 text-orange-700 border-orange-200'):(isDarkMode?'bg-red-500/20 text-red-300 border-red-500/30':'bg-red-50 text-red-700 border-red-200')}`}>{r.xyz}</span>
-                    <div>
-                      <span className={`text-[10px] font-mono ${isDarkMode?'text-slate-500':'text-slate-400'}`}>{r.cv} · </span>
-                      <span className={`text-xs ${isDarkMode?'text-slate-300':'text-slate-600'}`}>{r.text}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-          {/* Combined matrix */}
-          <div className={`mt-4 pt-4 border-t ${isDarkMode?'border-slate-700':'border-slate-100'}`}>
-            <p className={`text-xs font-bold uppercase tracking-wider mb-3 ${isDarkMode?'text-slate-400':'text-slate-500'}`}>השילובים הקריטיים</p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {[
-                {combo:'AX', bg:isDarkMode?'bg-emerald-900/30 border-emerald-700':'bg-emerald-50 border-emerald-200', text:isDarkMode?'text-emerald-300':'text-emerald-800', desc:'אידאלי — רכש אוטומטי בכמות קבועה'},
-                {combo:'AZ', bg:isDarkMode?'bg-red-900/30 border-red-700':'bg-red-50 border-red-200', text:isDarkMode?'text-red-300':'text-red-800', desc:'דחוף — ערך גבוה + ביקוש לא צפוי = סיכון גדול'},
-                {combo:'CZ', bg:isDarkMode?'bg-slate-700/50 border-slate-600':'bg-slate-100 border-slate-200', text:isDarkMode?'text-slate-400':'text-slate-600', desc:'שקול ביטול — ערך נמוך + ביקוש כאוטי'},
-              ].map(r=>(
-                <div key={r.combo} className={`p-3 rounded-xl border ${r.bg}`}>
-                  <span className={`font-bold text-sm ${r.text}`}>{r.combo}</span>
-                  <p className={`text-xs mt-1 ${r.text}`}>{r.desc}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* View tabs — five places, each with a small inner switch */}
       {(() => {
         const lateCount = overdueOrders.length;
@@ -7742,11 +7681,73 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
         </div>
       )}
 
+      {/* ABC-XYZ Legend */}
+      {showLegend && viewMode==='products' && (
+        <div className={`rounded-2xl border p-5 animate-in fade-in slide-in-from-top-2 duration-300 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200'}`}>
+          <h3 className={`font-bold text-sm mb-4 flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}>
+            <Info className="w-4 h-4 text-blue-500"/> מקרא ניתוח ABC-XYZ
+          </h3>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* ABC explanation */}
+            <div>
+              <p className={`text-xs font-bold uppercase tracking-wider mb-3 ${isDarkMode?'text-slate-400':'text-slate-500'}`}>ABC — לפי ערך כספי</p>
+              <div className="space-y-2">
+                {[
+                  {cls:'A', xyz:'', color:'amber', text:'~80% מסה"כ ההכנסה — פריטי ליבה. רכש קפדני, מלאי גבוה, בקרה שוטפת'},
+                  {cls:'B', xyz:'', color:'blue',  text:'~15% מסה"כ — חשוב אבל לא קריטי. רכש סדיר, מלאי סביר'},
+                  {cls:'C', xyz:'', color:'gray',  text:'~5% בלבד — שקול הפחתת סוגים, הזמנה לפי דרישה בלבד'},
+                ].map(r=>(
+                  <div key={r.cls} className="flex items-start gap-3">
+                    <span className={`px-2 py-0.5 rounded text-xs font-bold border shrink-0 mt-0.5 ${r.cls==='A'?(isDarkMode?'bg-orange-500/20 text-orange-300 border-orange-500/30':'bg-orange-50 text-orange-700 border-orange-200'):r.cls==='B'?(isDarkMode?'bg-blue-500/20 text-blue-300 border-blue-500/30':'bg-blue-50 text-blue-700 border-blue-200'):(isDarkMode?'bg-slate-600/40 text-slate-400 border-slate-600':'bg-slate-100 text-slate-500 border-slate-200')}`}>{r.cls}</span>
+                    <p className={`text-xs ${isDarkMode?'text-slate-300':'text-slate-600'}`}>{r.text}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+            {/* XYZ explanation */}
+            <div>
+              <p className={`text-xs font-bold uppercase tracking-wider mb-3 ${isDarkMode?'text-slate-400':'text-slate-500'}`}>XYZ — לפי יציבות ביקוש</p>
+              <div className="space-y-2">
+                {[
+                  {xyz:'X', color:'emerald', cv:'CV ≤ 0.5', text:'ביקוש קבוע וצפוי — ניתן להזמין אוטומטית'},
+                  {xyz:'Y', color:'amber',   cv:'CV 0.5–1.0', text:'ביקוש משתנה — דרוש מלאי בטחון גבוה יותר'},
+                  {xyz:'Z', color:'red',     cv:'CV > 1.0', text:'ביקוש אי-סדיר — הזמנה לפי דרישה, סיכון גבוה'},
+                ].map(r=>(
+                  <div key={r.xyz} className="flex items-start gap-3">
+                    <span className={`px-2 py-0.5 rounded text-xs font-bold border shrink-0 mt-0.5 ${r.xyz==='X'?(isDarkMode?'bg-emerald-500/20 text-emerald-300 border-emerald-500/30':'bg-emerald-50 text-emerald-700 border-emerald-200'):r.xyz==='Y'?(isDarkMode?'bg-orange-500/20 text-orange-300 border-orange-500/30':'bg-orange-50 text-orange-700 border-orange-200'):(isDarkMode?'bg-red-500/20 text-red-300 border-red-500/30':'bg-red-50 text-red-700 border-red-200')}`}>{r.xyz}</span>
+                    <div>
+                      <span className={`text-[10px] font-mono ${isDarkMode?'text-slate-500':'text-slate-400'}`}>{r.cv} · </span>
+                      <span className={`text-xs ${isDarkMode?'text-slate-300':'text-slate-600'}`}>{r.text}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+          {/* Combined matrix */}
+          <div className={`mt-4 pt-4 border-t ${isDarkMode?'border-slate-700':'border-slate-100'}`}>
+            <p className={`text-xs font-bold uppercase tracking-wider mb-3 ${isDarkMode?'text-slate-400':'text-slate-500'}`}>השילובים הקריטיים</p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {[
+                {combo:'AX', bg:isDarkMode?'bg-emerald-900/30 border-emerald-700':'bg-emerald-50 border-emerald-200', text:isDarkMode?'text-emerald-300':'text-emerald-800', desc:'אידאלי — רכש אוטומטי בכמות קבועה'},
+                {combo:'AZ', bg:isDarkMode?'bg-red-900/30 border-red-700':'bg-red-50 border-red-200', text:isDarkMode?'text-red-300':'text-red-800', desc:'דחוף — ערך גבוה + ביקוש לא צפוי = סיכון גדול'},
+                {combo:'CZ', bg:isDarkMode?'bg-slate-700/50 border-slate-600':'bg-slate-100 border-slate-200', text:isDarkMode?'text-slate-400':'text-slate-600', desc:'שקול ביטול — ערך נמוך + ביקוש כאוטי'},
+              ].map(r=>(
+                <div key={r.combo} className={`p-3 rounded-xl border ${r.bg}`}>
+                  <span className={`font-bold text-sm ${r.text}`}>{r.combo}</span>
+                  <p className={`text-xs mt-1 ${r.text}`}>{r.desc}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {viewMode==='products' && (
         <div className={`rounded-2xl border overflow-hidden ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
-        <div className={`px-5 py-4 border-b flex flex-wrap justify-between items-center gap-3 ${isDarkMode?'border-slate-700':'border-slate-100'}`}>
-          <div className="flex items-center gap-3 flex-wrap">
-            <h3 className={`text-base font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}>
+        <div className={`px-4 py-3 border-b flex flex-wrap justify-between items-center gap-2.5 ${isDarkMode?'border-slate-700':'border-slate-100'}`}>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h3 className={`text-[15px] font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}>
               {{all:'כל המוצרים', order:'מוצרים להזמנה', late:'מוצרים עם הזמנה באיחור'}[actionFilter]||'כל המוצרים'}
               <span className={`text-xs font-normal ${isDarkMode?'text-slate-400':'text-slate-500'}`}>{filtered.length.toLocaleString()} מוצרים · לחיצה על שורה פותחת פרטים</span>
               {(riskFilter!=='all'||abcFilter!=='all'||actionFilter!=='all'||familyFilter) && (
@@ -7757,28 +7758,49 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
               )}
             </h3>
             <div role="group" aria-label="סינון לפי סיווג ABC" className={`flex rounded-lg p-1 text-xs ${isDarkMode?'bg-slate-700':'bg-slate-100'}`}>
-              {[['all','כל הסיווגים'],['A','A'],['B','B'],['C','C']].map(([k,l])=>(
+              {[['all','הכל'],['A','A'],['B','B'],['C','C']].map(([k,l])=>(
                 <button type="button" key={k} onClick={()=>setAbcFilter(k)} aria-pressed={abcFilter===k} className={`px-2.5 py-1 rounded-md transition-all font-semibold ${abcFilter===k?(isDarkMode?'bg-slate-600 text-white shadow':'bg-white shadow text-slate-800'):(isDarkMode?'text-slate-400':'text-slate-500')}`}>{l}</button>
               ))}
             </div>
-            {outlierPendingCount>0 && (
-              <button type="button" onClick={()=>setOutlierOnly(v=>!v)} aria-pressed={outlierOnly}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border ${outlierOnly ? 'bg-blue-600 border-blue-600 text-white' : (isDarkMode?'border-slate-600 text-slate-200':'bg-slate-100 border-slate-200 text-slate-700')}`}>
-                עסקאות חריגות לבדיקה ({outlierPendingCount})
-              </button>
-            )}
-            {familyOptions.length>1 && (
-              <select aria-label="סינון לפי משפחת מוצר" value={familyFilter} onChange={e=>setFamilyFilter(e.target.value)}
-                style={isDarkMode?{background:'#334155',color:'#f1f5f9'}:{}}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border ${isDarkMode?'border-slate-600':'bg-slate-100 border-slate-200 text-slate-700'}`}>
-                <option value="">כל המשפחות</option>
-                {familyOptions.map(([f,n]) => <option key={f} value={f}>{f} ({n})</option>)}
-              </select>
-            )}
-            <button type="button" onClick={()=>setShowLegend(p=>!p)} aria-expanded={showLegend}
-              className={`flex items-center gap-1.5 text-xs font-semibold ${isDarkMode?'text-blue-300 hover:text-blue-200':'text-blue-700 hover:text-blue-800'}`}>
-              <Info className="w-3.5 h-3.5"/> מה זה A/B/C?
-            </button>
+            {(() => {
+              const extra = (familyFilter?1:0) + (outlierOnly?1:0);
+              return (
+                <div className="relative" data-more-filters>
+                  <button type="button" onClick={()=>setProdMoreOpen(v=>!v)} aria-expanded={prodMoreOpen}
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border ${extra ? (isDarkMode?'border-blue-500/50 text-blue-200 bg-blue-500/10':'border-blue-300 text-blue-800 bg-blue-50') : (isDarkMode?'border-slate-600 text-slate-200':'border-slate-200 bg-white text-slate-700')}`}>
+                    <SlidersHorizontal className="w-3.5 h-3.5"/> סינון נוסף{extra ? ` (${extra})` : ''}{outlierPendingCount>0 && !outlierOnly ? <span className="w-1.5 h-1.5 rounded-full bg-orange-500" title={`${outlierPendingCount} עסקאות חריגות לבדיקה`}/> : null}
+                  </button>
+                  {prodMoreOpen && (
+                    <>
+                    <div className="fixed inset-0 z-40" onClick={()=>setProdMoreOpen(false)}/>
+                    <div className={`absolute top-full mt-1.5 right-0 z-50 w-72 rounded-xl border shadow-xl p-3 space-y-3 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200'}`}>
+                      {familyOptions.length>1 && (
+                        <label className="block text-xs font-semibold space-y-1">
+                          <span className={isDarkMode?'text-slate-300':'text-slate-600'}>משפחת מוצר</span>
+                          <select aria-label="סינון לפי משפחת מוצר" value={familyFilter} onChange={e=>setFamilyFilter(e.target.value)}
+                            style={isDarkMode?{background:'#334155',color:'#f1f5f9'}:{}}
+                            className={`w-full px-2.5 py-1.5 rounded-lg text-xs border ${isDarkMode?'border-slate-600':'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                            <option value="">כל המשפחות</option>
+                            {familyOptions.map(([f,n]) => <option key={f} value={f}>{f} ({n})</option>)}
+                          </select>
+                        </label>
+                      )}
+                      {outlierPendingCount>0 && (
+                        <label className={`flex items-center gap-2 text-xs font-semibold cursor-pointer ${isDarkMode?'text-slate-200':'text-slate-700'}`}>
+                          <input type="checkbox" checked={outlierOnly} onChange={()=>setOutlierOnly(v=>!v)}/> רק מוצרים עם עסקאות חריגות לבדיקה ({outlierPendingCount})
+                        </label>
+                      )}
+                      <button type="button" onClick={()=>{ setShowLegend(p=>!p); setProdMoreOpen(false); }}
+                        className={`flex items-center gap-1.5 text-xs font-semibold ${isDarkMode?'text-blue-300':'text-blue-700'}`}>
+                        <Info className="w-3.5 h-3.5"/> {showLegend ? 'הסתר הסבר A/B/C' : 'מה זה A/B/C ו-X/Y/Z?'}
+                      </button>
+                      {extra>0 && <button type="button" onClick={()=>{ setFamilyFilter(''); setOutlierOnly(false); }} className={`text-xs underline ${isDarkMode?'text-slate-400':'text-slate-500'}`}>נקה סינון נוסף</button>}
+                    </div>
+                    </>
+                  )}
+                </div>
+              );
+            })()}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             {blockedCurrencies.length>0 && (
@@ -7868,16 +7890,16 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
                   }
                 }, 30);
               }}
-              className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium border transition-colors disabled:opacity-50 ${isDarkMode?'bg-emerald-900/20 border-emerald-800 text-emerald-400 hover:bg-emerald-900/40':'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'}`}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border transition-colors disabled:opacity-50 ${isDarkMode?'border-slate-600 text-slate-200 hover:bg-slate-700':'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
             >
               {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin"/> : <Download className="w-3.5 h-3.5"/>}
-              {exporting ? 'מכין...' : 'ייצוא Excel'}
+              {exporting ? 'מכין...' : 'Excel'}
             </button>
             <button onClick={generatePDFReport} disabled={pdfGenerating}
-              className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium border transition-colors disabled:opacity-50 ${isDarkMode?'bg-red-900/20 border-red-800 text-red-400 hover:bg-red-900/40':'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'}`}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border transition-colors disabled:opacity-50 ${isDarkMode?'border-slate-600 text-slate-200 hover:bg-slate-700':'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
             >
               {pdfGenerating ? <Loader2 className="w-3.5 h-3.5 animate-spin"/> : <FileText className="w-3.5 h-3.5"/>}
-              {pdfGenerating ? 'מכין...' : 'דוח PDF למנהל'}
+              {pdfGenerating ? 'מכין...' : 'PDF למנהל'}
             </button>
           </div>
         </div>
