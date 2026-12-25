@@ -11,6 +11,7 @@ import { GADISH_KEY, GADISH_DAYS_KEY, MAIN_WH, SECOND_WH, avgDailyBySku, gadishB
 import { loadClothing, dueCount as clothingDueCount } from './clothingModel.js';
 import * as XLSXLib from 'xlsx';
 import { supabase, flushAll, queueDataset, subscribeStatus } from './cloud.js';
+import { PageHeader as UIPageHeader, Segmented as UISegmented } from './ui.jsx';
 const YearCountPage = React.lazy(() => import('./YearCountPage.jsx'));
 const DebtsPage = React.lazy(() => import('./DebtsPage.jsx'));
 const CustomerCard = React.lazy(() => import('./CustomerCard.jsx'));
@@ -338,43 +339,25 @@ const Sparkline = ({ data, color = '#3b82f6', positive = true }) => {
 
 // KPI Card with sparkline
 const KPICard = ({ title, value, formatted, subtext, icon: Icon, color, trend, sparkData, isDarkMode, onClick }) => {
-  const isPositive = trend >= 0;
-  const colorMap = {
-    blue: { bg: isDarkMode ? 'bg-blue-500/10' : 'bg-blue-50', icon: 'text-blue-500', accent: '#3b82f6', border: isDarkMode ? 'border-blue-500/20' : 'border-blue-100' },
-    green: { bg: isDarkMode ? 'bg-emerald-500/10' : 'bg-emerald-50', icon: 'text-emerald-500', accent: '#10b981', border: isDarkMode ? 'border-emerald-500/20' : 'border-emerald-100' },
-    amber: { bg: isDarkMode ? 'bg-orange-500/10' : 'bg-orange-50', icon: 'text-orange-500', accent: '#f59e0b', border: isDarkMode ? 'border-orange-500/20' : 'border-orange-100' },
-    red: { bg: isDarkMode ? 'bg-red-500/10' : 'bg-red-50', icon: 'text-red-500', accent: '#ef4444', border: isDarkMode ? 'border-red-500/20' : 'border-red-100' },
-    purple: { bg: isDarkMode ? 'bg-purple-500/10' : 'bg-purple-50', icon: 'text-purple-500', accent: '#8b5cf6', border: isDarkMode ? 'border-purple-500/20' : 'border-purple-100' },
-    cyan: { bg: isDarkMode ? 'bg-cyan-500/10' : 'bg-cyan-50', icon: 'text-cyan-500', accent: '#06b6d4', border: isDarkMode ? 'border-cyan-500/20' : 'border-cyan-100' },
-  };
-  const c = colorMap[color] || colorMap.blue;
+  // compact key number — same look as the overview (small title, big number, one line under it)
+  const accent = { blue: '#2563eb', green: '#059669', amber: '#d97706', red: '#dc2626', purple: '#7c3aed', cyan: '#0891b2' }[color] || '#2563eb';
+  const hasTrend = trend !== undefined && trend !== null && !isNaN(trend);
   return (
-    <div
-      onClick={onClick}
-      className={`group relative p-5 rounded-2xl border transition-all duration-300 cursor-default overflow-hidden
-        ${onClick ? 'cursor-pointer hover:-translate-y-1 hover:shadow-lg' : ''}
-        ${isDarkMode ? `bg-slate-800/80 ${c.border} hover:border-opacity-40` : `bg-white ${c.border} hover:shadow-md`}`}
-    >
-      <div className="flex items-start justify-between mb-3">
-        <div className={`p-2.5 rounded-xl ${c.bg} transition-transform duration-300 group-hover:scale-110`}>
-          <Icon className={`w-5 h-5 ${c.icon}`} />
+    <div onClick={onClick} role={onClick ? 'button' : undefined} tabIndex={onClick ? 0 : undefined} onKeyDown={onClick ? (e => { if (e.key === 'Enter') onClick(); }) : undefined}
+      className={`rounded-2xl border px-4 py-3 transition-colors ${onClick ? 'cursor-pointer' : ''} ${isDarkMode ? `bg-slate-800 border-slate-700 ${onClick ? 'hover:bg-slate-700/40' : ''}` : `bg-white border-slate-200/80 ${onClick ? 'hover:bg-slate-50' : ''}`}`}>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className={`text-xs flex items-center gap-1.5 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>{Icon && <Icon className="w-3.5 h-3.5" style={{ color: accent }} />}{title}</p>
+          <p className={`text-2xl font-bold tabular-nums leading-tight mt-0.5 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{formatted || value}</p>
         </div>
-        {trend !== undefined && trend !== null && !isNaN(trend) && (
-          <div className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold
-            ${isPositive ? (isDarkMode?'bg-emerald-500/10 text-emerald-400':'bg-emerald-50 text-emerald-700') : (isDarkMode?'bg-red-500/10 text-red-400':'bg-red-50 text-red-700')}`}>
-            {isPositive ? <ArrowUpRight className="w-3 h-3"/> : <ArrowDownRight className="w-3 h-3"/>}
-            {Math.abs(trend).toFixed(1)}%
-          </div>
-        )}
+        {sparkData && <span className="hidden sm:block pt-1"><Sparkline data={sparkData} color={accent} /></span>}
       </div>
-      <div className={`text-2xl font-bold tracking-tight mb-1 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
-        {formatted || value}
-      </div>
-      <div className="flex items-center justify-between">
-        <p className={`text-sm ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>{title}</p>
-        {sparkData && <Sparkline data={sparkData} color={c.accent} />}
-      </div>
-      {subtext && <p className={`text-xs mt-1 ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>{subtext}</p>}
+      {(hasTrend || subtext) && (
+        <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-[11px] leading-snug">
+          {hasTrend && <span className={`font-bold ${trend >= 0 ? 'text-emerald-500' : 'text-red-500'}`} dir="ltr">{trend >= 0 ? '▲' : '▼'} {Math.abs(trend).toFixed(1)}%</span>}
+          {subtext && <span className={isDarkMode ? 'text-slate-400' : 'text-slate-500'}>{subtext}</span>}
+        </p>
+      )}
     </div>
   );
 };
@@ -1096,9 +1079,9 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
             </div>
           ));
   const topBlock = (productData.length>0 && (
-        <div className={`p-6 rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
+        <div className={`p-5 rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
           <div className="flex items-center justify-between mb-1 flex-wrap gap-2">
-            <h3 className={`font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}><Box className="w-5 h-5 text-pink-500"/>מוצרים מובילים (כל הלקוחות)</h3>
+            <h3 className={`font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}><Box className="w-4 h-4 text-slate-400"/>מוצרים מובילים (כל הלקוחות)</h3>
             <span className={`text-[11px] px-2 py-1 rounded-lg ${isDarkMode?'bg-orange-500/10 text-orange-400':'bg-orange-50 text-orange-700'}`}>{priorityRange ? `חשבוניות Priority ${isoToDisplay(priorityRange.from)}–${isoToDisplay(priorityRange.to)} — לא לפי בורר התאריכים` : 'על כל התקופה בקובץ — לא ניתן לסינון לפי תאריך'}</span>
           </div>
           <p className={`text-xs mb-4 ${isDarkMode?'text-slate-500':'text-slate-400'}`}>קובץ "מכירות ללקוח לפי מוצר" לא כולל עמודת חודש — הסכומים כאן הם סכום מצטבר על כל מה שיובא, בלי קשר לבורר התאריכים שמעל.</p>
@@ -1113,9 +1096,9 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
         </div>
       ));
   const crossBlock = (crossSellPairs.length>0 && (
-        <div className={`p-6 rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
+        <div className={`p-5 rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
           <div className="flex items-center justify-between mb-1 flex-wrap gap-2">
-            <h3 className={`font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}><Box className="w-5 h-5 text-pink-500"/>נקנים יחד (Cross-sell)</h3>
+            <h3 className={`font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}><Box className="w-4 h-4 text-slate-400"/>נקנים יחד (Cross-sell)</h3>
             <span className={`text-[11px] px-2 py-1 rounded-lg ${isDarkMode?'bg-orange-500/10 text-orange-400':'bg-orange-50 text-orange-700'}`}>{priorityRange ? `חשבוניות Priority ${isoToDisplay(priorityRange.from)}–${isoToDisplay(priorityRange.to)} — לא לפי בורר התאריכים` : 'על כל התקופה בקובץ — לא ניתן לסינון לפי תאריך'}</span>
           </div>
           <p className={`text-xs mb-4 ${isDarkMode?'text-slate-500':'text-slate-400'}`}>זוגות מוצרים שאותו לקוח קנה את שניהם (לא בהכרח באותה עסקה). מבוסס על {Object.keys(productsByCustomer).length.toLocaleString()} לקוחות עם פירוט מוצרים.</p>
@@ -1388,8 +1371,8 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
             <KPICard title="ריכוזיות (5 מובילים)" formatted={`${kpis.top5Pct.toFixed(0)}%`} icon={TriangleAlert} color={kpis.top5Pct>50?'amber':'cyan'} subtext={`לקוח בודד: ${kpis.top1Pct.toFixed(0)}%`} isDarkMode={isDarkMode}/>
           </div>
 
-          <div className={`p-6 rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
-            <h3 className={`font-bold flex items-center gap-2 mb-4 ${isDarkMode?'text-white':'text-slate-800'}`}><PieChartIcon className="w-5 h-5 text-pink-500"/>פילוח לקוחות (ABC לפי הכנסה)</h3>
+          <div className={`p-5 rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
+            <h3 className={`font-bold flex items-center gap-2 mb-4 ${isDarkMode?'text-white':'text-slate-800'}`}><PieChartIcon className="w-4 h-4 text-slate-400"/>פילוח לקוחות (ABC לפי הכנסה)</h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
               <ResponsiveContainer width="100%" height={240}>
                 <PieChart>
@@ -6898,8 +6881,8 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
       </button>
 
       {showProcCompare && procCompareStats && (
-        <div className={`p-6 rounded-2xl border animate-in fade-in duration-300 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
-          <h3 className={`font-bold flex items-center gap-2 mb-4 ${isDarkMode?'text-white':'text-slate-800'}`}><Sliders className="w-5 h-5 text-blue-500"/>השוואת תקופות — האם הביקוש השתנה?</h3>
+        <div className={`p-5 rounded-2xl border animate-in fade-in duration-300 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
+          <h3 className={`font-bold flex items-center gap-2 mb-4 ${isDarkMode?'text-white':'text-slate-800'}`}><Sliders className="w-4 h-4 text-slate-400"/>השוואת תקופות — האם הביקוש השתנה?</h3>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
             {[['א',procPeriodA,setProcPeriodA],['ב',procPeriodB,setProcPeriodB]].map(([label,period,setPeriod])=>(
               <div key={label} className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border ${isDarkMode?'bg-slate-900 border-slate-700':'bg-slate-50 border-slate-200'}`}>
@@ -9292,7 +9275,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
     return sorted;
   }, [activeTab, filteredDataProducts, costMap, currencyMap, exchangeRates]);
 
-  const [salesViewMode, setSalesViewMode] = useState('transactions'); // 'transactions' | 'byProduct' | 'returns' | 'brands'
+  const [salesViewMode, setSalesViewMode] = useState('overview'); // 'overview' | 'transactions' | 'byProduct' | 'returns' | 'brands'
   const [openBrand, setOpenBrand] = useState(null);
   // Last 12 months vs the 12 before — for returns and brands
   const yearWindow = useMemo(() => { const now = Date.now(); const iso = (ms) => new Date(ms).toISOString().slice(0,10); return { from: iso(now - 365*DAY_MS), to: iso(now), prevFrom: iso(now - 730*DAY_MS) }; }, []);
@@ -9615,16 +9598,16 @@ const App = ({ access = { full: true, areas: [] } }) => {
   };
 
   const navItems = [
-    { id:'overview', label:'סקירה כללית', icon:Home, color:'text-sky-400' },
-    { id:'sales', label:'מכירות', icon:TrendingUp, color:'text-blue-400' },
-    { id:'customers', label:'לקוחות', icon:User, color:'text-pink-400' },
+    { id:'overview', label:'סקירה כללית', icon:Home, color:'text-sky-400', group:'' },
+    { id:'sales', label:'מכירות', icon:TrendingUp, color:'text-blue-400', group:'מכירות ולקוחות' },
+    { id:'customers', label:'לקוחות', icon:User, color:'text-pink-400', group:'מכירות ולקוחות' },
     // "רכש וספקים" and "תכנון רכש" are one screen now; the old spend analytics stay reachable from "מחירי רכש".
-    { id:'procurement', label:'רכש', icon:ShoppingCart, color:'text-orange-400' },
-    { id:'stockcount', label:'ספירת מלאי', icon:ClipboardList, color:'text-emerald-400' },
-    { id:'yearcount', label:'ספירה שנתית', icon:ClipboardCheck, color:'text-emerald-500' },
-    { id:'warehouses', label:'מחסנים', icon:Warehouse, color:'text-amber-400' },
-    { id:'clothing', label:'ביגוד עובדים', icon:Shirt, color:'text-teal-400' },
-    { id:'summary', label:'רווח והפסד', icon:BarChart3, color:'text-violet-400' },
+    { id:'procurement', label:'רכש', icon:ShoppingCart, color:'text-orange-400', group:'רכש ומלאי' },
+    { id:'warehouses', label:'מחסנים', icon:Warehouse, color:'text-amber-400', group:'רכש ומלאי' },
+    { id:'stockcount', label:'ספירת מלאי', icon:ClipboardList, color:'text-emerald-400', group:'רכש ומלאי' },
+    { id:'yearcount', label:'ספירה שנתית', icon:ClipboardCheck, color:'text-emerald-500', group:'רכש ומלאי' },
+    { id:'summary', label:'רווח והפסד', icon:BarChart3, color:'text-violet-400', group:'כספים ומפעל' },
+    { id:'clothing', label:'ביגוד עובדים', icon:Shirt, color:'text-teal-400', group:'כספים ומפעל' },
   ].filter(n => full || allowedTabs.includes(n.id));
 
   if (!idbReady) {
@@ -9667,7 +9650,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
           return (
             <button key={id} type="button" aria-current={on?'page':undefined} onClick={()=>{setActiveTab(id);resetFilters();}}
               className={`flex-1 flex flex-col items-center justify-center gap-0.5 min-h-[56px] text-[11px] font-semibold ${on?(isDarkMode?'text-white':'text-slate-900'):(isDarkMode?'text-slate-500':'text-slate-500')}`}>
-              <item.icon className={`w-5 h-5 ${on?item.color.replace('-400','-500'):''}`}/>{short}
+              <item.icon className={`w-5 h-5 ${on?'text-blue-600':''}`}/>{short}
             </button>
           );
         })}
@@ -9693,16 +9676,21 @@ const App = ({ access = { full: true, areas: [] } }) => {
           </div>
           {!isSidebarCollapsed && <button onClick={()=>setIsSidebarCollapsed(true)} className="max-md:hidden p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white"><ChevronRight className="w-4 h-4"/></button>}
         </div>
-        <nav className="flex-1 p-3 space-y-1 pt-4">
+        <nav className="flex-1 p-3 space-y-0.5 pt-4 overflow-y-auto">
           {isSidebarCollapsed && <button onClick={()=>setIsSidebarCollapsed(false)} className="w-full flex justify-center p-2 text-slate-400 hover:text-white hover:bg-white/10 rounded-xl mb-3"><ChevronLeft className="w-4 h-4"/></button>}
-          {navItems.map(item=>(
-            <button key={item.id} onClick={()=>{setActiveTab(item.id);resetFilters();setIsMobileMenuOpen(false);}}
-              className={`w-full flex items-center gap-3 p-2.5 rounded-xl transition-all duration-200 ${isSidebarCollapsed?'justify-center':''} ${activeTab===item.id?'bg-white/10 text-white':'text-slate-400 hover:bg-white/5 hover:text-slate-200'}`}>
-              <item.icon className={`w-5 h-5 shrink-0 ${activeTab===item.id?item.color:''}`}/>
+          {navItems.map((item, i)=>(
+            <React.Fragment key={item.id}>
+            {item.group && item.group !== navItems[i-1]?.group && (isSidebarCollapsed
+              ? <div className="mx-3 my-2 border-t border-white/10" />
+              : <p className="px-2.5 pt-4 pb-1 text-[10px] font-bold tracking-wider text-slate-500">{item.group}</p>)}
+            <button onClick={()=>{setActiveTab(item.id);resetFilters();setIsMobileMenuOpen(false);}} aria-current={activeTab===item.id?'page':undefined} title={isSidebarCollapsed?item.label:undefined}
+              className={`relative w-full flex items-center gap-3 px-2.5 py-2 rounded-lg transition-colors duration-150 ${isSidebarCollapsed?'justify-center':''} ${activeTab===item.id?'bg-white/10 text-white':'text-slate-400 hover:bg-white/5 hover:text-slate-200'}`}>
+              {activeTab===item.id && <span className="absolute right-0 top-1.5 bottom-1.5 w-[3px] rounded-l bg-blue-400" />}
+              <item.icon className={`w-[18px] h-[18px] shrink-0 ${activeTab===item.id?'text-blue-300':''}`}/>
               {!isSidebarCollapsed && <span className="text-sm font-medium">{item.label}</span>}
               {!isSidebarCollapsed && item.id==='customers' && full && (custAttention.follow+custAttention.until)>0 && <span title="ממתינים לטיפול: תאריכי חזרה וסימונים שהגיע זמנם" className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500 text-white tabular-nums">{custAttention.follow+custAttention.until}</span>}
-              {!isSidebarCollapsed && activeTab===item.id && <div className="ml-auto w-1.5 h-1.5 rounded-full bg-blue-400"/>}
             </button>
+            </React.Fragment>
           ))}
         </nav>
         <div className={`p-3 border-t border-white/10 space-y-2`}>
@@ -9894,7 +9882,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
                   <KPICard title="הוצאות" formatted={formatShort(summaryData.totalExpenses)} icon={Wallet} color="red" isDarkMode={isDarkMode}/>
                   <KPICard title="רווח נקי" formatted={formatShort(summaryData.totalProfit)} icon={Activity} color={summaryData.totalProfit>=0?'green':'red'} subtext={`${summaryData.profitMargin.toFixed(1)}% מרווח`} isDarkMode={isDarkMode}/>
                 </div>
-                <div className={`p-6 rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
+                <div className={`p-5 rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
                   <div className="flex justify-between items-center mb-5">
                     <h3 className={`font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}><BarChart3 className="w-5 h-5 text-indigo-500"/>ניתוח רווח והפסד</h3>
                     <button onClick={handleExport} className={`p-2 rounded-lg ${isDarkMode?'hover:bg-slate-700 text-slate-400':'hover:bg-slate-100 text-slate-500'}`}><Download className="w-4 h-4"/></button>
@@ -9934,11 +9922,17 @@ const App = ({ access = { full: true, areas: [] } }) => {
           {/* Sales / Suppliers */}
           {(activeTab==='sales'||activeTab==='suppliers') && (
             activeData.length===0 ? <EmptyState isDarkMode={isDarkMode} activeTab={activeTab} onSync={requestPrioritySync} onOpenFiles={()=>setSettingsOpen(true)}/> : (
-              <div className="space-y-6 animate-in fade-in duration-400">
+              <div className="space-y-4 animate-in fade-in duration-400">
+                {activeTab==='sales' && (
+                  <UIPageHeader dark={isDarkMode} hint="מחשבוניות המכירה ב-Priority — סקירה, מוצרים, מותגים, החזרות ופירוט עסקאות">
+                    <UISegmented dark={isDarkMode} size="md" label="תצוגת מכירות" value={salesViewMode} onChange={setSalesViewMode}
+                      options={[['overview','סקירה'],['byProduct','לפי מוצר'],...(procSalesLines.length>0?[['brands','מותגים'],['returns','החזרות']]:[]),['transactions','עסקאות']]}/>
+                  </UIPageHeader>
+                )}
                 {activeTab==='sales' && <PrioritySyncBar isDarkMode={isDarkMode} range={salesLinesRange} lastSyncAt={lastSyncAt} onSync={requestPrioritySync} what="נתוני המכירות"/>}
                 {/* Filters Bar */}
-                <div className={`p-4 rounded-2xl border flex flex-wrap gap-3 items-center ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
-                  <div className={`p-2 rounded-xl ${isDarkMode?'bg-slate-700':'bg-slate-100'}`}><Filter className={`w-4 h-4 ${isDarkMode?'text-slate-300':'text-slate-500'}`}/></div>
+                <div className={`px-3 py-2.5 rounded-2xl border flex flex-wrap gap-2.5 items-center ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200/80'}`}>
+                  <Filter className={`w-4 h-4 mx-1 ${isDarkMode?'text-slate-500':'text-slate-400'}`}/>
                   {activeTab==='sales' ? (
                     <>
                       <div className="w-64"><Autocomplete options={uniqueItems.products} value={selectedProduct} onChange={v=>{setSelectedProduct(v);setSelectedSku('');}} placeholder="בחר מוצרים..." icon={Box} multiple maxSelections={5} isDarkMode={isDarkMode}/></div>
@@ -9969,7 +9963,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
                   )}
                   {/* Saved views */}
                   <div className="relative" data-saved-views>
-                    <button onClick={()=>setShowSavedViews(p=>!p)} className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border-2 transition-colors ${isDarkMode?'bg-orange-500/10 border-orange-500/40 text-orange-300 hover:bg-orange-500/20':'bg-orange-50 border-orange-300 text-orange-700 hover:bg-orange-100'}`}>
+                    <button onClick={()=>setShowSavedViews(p=>!p)} className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors ${isDarkMode?'border-slate-600 text-slate-300 hover:bg-slate-700':'border-slate-200 text-slate-600 hover:bg-slate-50'}`}>
                       <Star className="w-3.5 h-3.5 fill-current"/> תצוגות שמורות {savedViews.length>0?`(${savedViews.length})`:''}
                     </button>
                     {showSavedViews && (
@@ -10003,8 +9997,8 @@ const App = ({ access = { full: true, areas: [] } }) => {
                 </div>
 
                 {/* KPIs */}
-                {stats && (
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {stats && (activeTab!=='sales' || salesViewMode==='overview') && (
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                     <KPICard title={activeTab==='sales'?'הכנסות':'הוצאות'} formatted={formatShort(stats.totalAmount)} icon={activeTab==='sales'?DollarSign:Wallet} color={activeTab==='sales'?'blue':'red'} trend={stats.trend} isDarkMode={isDarkMode}/>
                     <KPICard title="ממוצע חודשי" formatted={formatShort(stats.avgAmount)} icon={Activity} color="amber" subtext={`${stats.monthsCount} חודשים`} isDarkMode={isDarkMode}/>
                     <KPICard title="כמות" formatted={stats.totalQuantity.toLocaleString()} icon={Package} color="green" isDarkMode={isDarkMode}/>
@@ -10013,12 +10007,12 @@ const App = ({ access = { full: true, areas: [] } }) => {
                 )}
 
                 {/* Charts */}
-                {chartData && (
+                {chartData && (activeTab!=='sales' || salesViewMode==='overview') && (
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                     {/* Trend Chart */}
-                    <div className={`lg:col-span-2 p-6 rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
+                    <div className={`lg:col-span-2 p-5 rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
                       <div className="flex justify-between items-center mb-5 flex-wrap gap-2">
-                        <h3 className={`font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}><Calendar className="w-5 h-5 text-blue-500"/>{activeTab==='sales'?'מגמות מכירות':'מגמות הוצאות'}</h3>
+                        <h3 className={`font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}><Calendar className="w-4 h-4 text-slate-400"/>{activeTab==='sales'?'מגמות מכירות':'מגמות הוצאות'}</h3>
                         <div className="flex items-center gap-2 flex-wrap">
                           {!showYoY && !(activeTab==='sales'&&selectedProduct.length>0) && (
                             <div className={`flex rounded-lg p-1 text-xs ${isDarkMode?'bg-slate-700':'bg-slate-100'}`}>
@@ -10087,9 +10081,9 @@ const App = ({ access = { full: true, areas: [] } }) => {
                     </div>
 
                     {/* Pie Chart */}
-                    <div className={`p-6 rounded-2xl border flex flex-col ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
+                    <div className={`p-5 rounded-2xl border flex flex-col ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
                       <div className="flex items-center justify-between mb-4">
-                        <h3 className={`font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}><PieChartIcon className="w-5 h-5 text-emerald-500"/>{activeTab==='sales'?'מובילים':'ספקים'}</h3>
+                        <h3 className={`font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}><PieChartIcon className="w-4 h-4 text-slate-400"/>{activeTab==='sales'?'מובילים':'ספקים'}</h3>
                         {activeTab==='sales' && (
                           <div className={`flex rounded-lg p-1 text-xs ${isDarkMode?'bg-slate-700':'bg-slate-100'}`}>
                             {[['total','₪'],['quantity','כמות']].map(([k,l])=>(
@@ -10154,8 +10148,8 @@ const App = ({ access = { full: true, areas: [] } }) => {
 
                 {/* Free period comparison */}
                 {showFreeCompare && freeCompareStats && (
-                  <div className={`p-6 rounded-2xl border animate-in fade-in duration-300 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
-                    <h3 className={`font-bold flex items-center gap-2 mb-4 ${isDarkMode?'text-white':'text-slate-800'}`}><Sliders className="w-5 h-5 text-purple-500"/>השוואת תקופות חופשית</h3>
+                  <div className={`p-5 rounded-2xl border animate-in fade-in duration-300 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
+                    <h3 className={`font-bold flex items-center gap-2 mb-4 ${isDarkMode?'text-white':'text-slate-800'}`}><Sliders className="w-4 h-4 text-slate-400"/>השוואת תקופות חופשית</h3>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
                       {[['א',periodA,setPeriodA,'blue'],['ב',periodB,setPeriodB,'slate']].map(([label,period,setPeriod,color])=>(
                         <div key={label} className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border ${isDarkMode?'bg-slate-900 border-slate-700':'bg-slate-50 border-slate-200'}`}>
@@ -10223,11 +10217,11 @@ const App = ({ access = { full: true, areas: [] } }) => {
                 )}
 
                 {/* Quarterly Analysis */}
-                {activeTab==='sales' && quarterlyData && (
-                  <div className={`p-6 rounded-2xl border animate-in fade-in duration-400 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
+                {activeTab==='sales' && salesViewMode==='overview' && quarterlyData && (
+                  <div className={`p-5 rounded-2xl border animate-in fade-in duration-400 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
                     <div className="flex items-center justify-between mb-5 flex-wrap gap-3">
                       <h3 className={`font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}>
-                        <Activity className="w-5 h-5 text-violet-500"/> ניתוח רבעוני
+                        <Activity className="w-4 h-4 text-slate-400"/> ניתוח רבעוני
                       </h3>
                       <div className="flex items-center gap-4 text-sm">
                         <div className="flex items-center gap-2">
@@ -10280,22 +10274,6 @@ const App = ({ access = { full: true, areas: [] } }) => {
                   </div>
                 )}
 
-                {/* View toggle — only relevant for sales (margin/ABC needs cost data, suppliers tab has no margin concept) */}
-                {activeTab==='sales' && (
-                  <div className="flex items-center gap-2">
-                    <button onClick={()=>setSalesViewMode('transactions')} className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border transition-colors ${salesViewMode==='transactions'?(isDarkMode?'bg-blue-500/20 border-blue-500/30 text-blue-300':'bg-blue-50 border-blue-200 text-blue-700'):(isDarkMode?'border-slate-700 text-slate-400 hover:text-white':'border-slate-200 text-slate-500 hover:text-slate-700')}`}>
-                      <FileText className="w-3.5 h-3.5"/> פירוט עסקאות
-                    </button>
-                    <button onClick={()=>setSalesViewMode('byProduct')} className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border transition-colors ${salesViewMode==='byProduct'?(isDarkMode?'bg-blue-500/20 border-blue-500/30 text-blue-300':'bg-blue-50 border-blue-200 text-blue-700'):(isDarkMode?'border-slate-700 text-slate-400 hover:text-white':'border-slate-200 text-slate-500 hover:text-slate-700')}`}>
-                      <Box className="w-3.5 h-3.5"/> לפי מוצר
-                    </button>
-                    {procSalesLines.length>0 && [['returns', 'החזרות וזיכויים', RefreshCw], ['brands', 'מותגים', Layers]].map(([mode, label, Icon]) => (
-                      <button key={mode} onClick={()=>setSalesViewMode(mode)} className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border transition-colors ${salesViewMode===mode?(isDarkMode?'bg-blue-500/20 border-blue-500/30 text-blue-300':'bg-blue-50 border-blue-200 text-blue-700'):(isDarkMode?'border-slate-700 text-slate-400 hover:text-white':'border-slate-200 text-slate-500 hover:text-slate-700')}`}>
-                        <Icon className="w-3.5 h-3.5"/> {label}
-                      </button>
-                    ))}
-                  </div>
-                )}
                 {activeTab==='sales' && salesViewMode==='returns' && returnsData && renderReturns(returnsData)}
                 {activeTab==='sales' && salesViewMode==='brands' && brandsData && renderBrands(brandsData)}
 
