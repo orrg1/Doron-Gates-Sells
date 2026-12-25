@@ -8,7 +8,7 @@ import { X, Activity, Loader2, AlertTriangle, CheckCircle2, ChevronDown, Clock, 
 import { supabase, flushAll } from './cloud.js';
 import { SYNC_PARTS, QUICK_PARTS, NIGHTLY_PARTS, WEEKLY_PARTS, SYNC_MONTH_OPTIONS, OVERLAP_DAYS } from './core/priorityPull.js';
 
-const STATE_KEYS = ['prioritySyncStatus', 'prioritySyncAlert', 'priorityQuota', 'priorityQuotaBlocked', 'prioritySyncThrough', 'prioritySyncMonths', 'prioritySyncMonthsDone', 'shipMailCheck', 'shipMailLast', 'alertsEnabled', 'prioritySyncAt'];
+const STATE_KEYS = ['prioritySyncStatus', 'prioritySyncAlert', 'priorityQuota', 'priorityQuotaBlocked', 'priorityAuthBlocked', 'prioritySyncThrough', 'prioritySyncMonths', 'prioritySyncMonthsDone', 'shipMailCheck', 'shipMailLast', 'alertsEnabled', 'prioritySyncAt'];
 const SOURCE_LABEL = { nightly: 'סנכרון לילי', weekly: 'סנכרון שבועי', manual: 'סנכרון ידני', itemcard: 'כרטיס פריט (מחירים)', ai: 'עוזר AI', site: 'אחר באתר' };
 const PART_LABEL = { ...Object.fromEntries(Object.entries(SYNC_PARTS).map(([k, v]) => [k, v.label])), newCustomers: 'לקוחות חדשים', LOGPART: 'מחירי פריט', CUSTOMERS: 'מחירונים', other: 'אחר' };
 const WINDOWS = [[3, '3 ימים'], [7, 'שבוע'], [30, 'חודש'], [OVERLAP_DAYS, `${OVERLAP_DAYS} יום`], [90, '3 חודשים'], [365, 'שנה'], ['full', 'הכל (לפי ההגדרה)']];
@@ -127,13 +127,21 @@ export function usePrioritySync({ enabled = true, onDone } = {}) {
     await loadState();
   }, [loadState]);
 
+  const clearAuth = useCallback(async () => {
+    const { error } = await supabase.functions.invoke('priority-sync', { body: { action: 'auth-clear' } });
+    if (error) throw new Error(await invokeErr(error));
+    await loadState();
+  }, [loadState]);
+  // the breaker: Priority refused the site's login (expired / locked) — every Priority call is paused
+  const authBlocked = state.priorityAuthBlocked?.until && Date.parse(state.priorityAuthBlocked.until) > Date.now() ? state.priorityAuthBlocked : null;
   // something to show in red: an open problem, or no good sync for 30 hours
   const lastOk = state.prioritySyncStatus?.lastOk || null;
   const blocked = state.priorityQuotaBlocked?.until && state.priorityQuotaBlocked.until > israelToday() ? state.priorityQuotaBlocked : null;
-  const problem = state.prioritySyncAlert?.open ? state.prioritySyncAlert.text
+  const problem = authBlocked ? 'פריוריטי סירב להתחברות של האתר (פג תוקף או נעול) — הפניות לפריוריטי מושהות'
+    : state.prioritySyncAlert?.open ? state.prioritySyncAlert.text
     : blocked ? 'נגמרה מכסת שורות הקריאה החודשית בפריוריטי — הסנכרונים מושהים'
     : (lastOk && Date.now() - Date.parse(lastOk) > 30 * 3600_000) ? 'הסנכרון האחרון שהצליח היה לפני יותר מיום' : null;
-  return { state, busy, job, msg, start, follow, loadState, clearQuota, problem, lastOk, blocked };
+  return { state, busy, job, msg, start, follow, loadState, clearQuota, clearAuth, authBlocked, problem, lastOk, blocked };
 }
 
 // ── the red line at the top of the site ──
@@ -226,6 +234,10 @@ export default function SyncCenter({ open, onClose, sync, isDarkMode }) {
     const est = estimateRows(parts, status, { months });
     if (confirmText && !window.confirm(`${confirmText}\n\nצפוי לקרוא כ-${fmtN(est)} שורות (${(est / limit * 100).toFixed(1)}% מהמכסה החודשית). להמשיך?`)) return;
     let r = await sync.start({ parts, label, months });
+    if (r?.needForce === 'auth') {
+      if (!window.confirm(`פריוריטי סירב להתחברות של האתר (${r.authBlocked?.msg || ''}), ולכן הפניות לפריוריטי מושהות.\n\nלהמשיך רק אם המשתמש כבר תקין (התוקף הוארך / הנעילה שוחררה) — כל ניסיון כושל מקרב נעילה.\n\nלחדש ולהריץ?`)) return;
+      r = await sync.start({ parts, label, months, force: true });
+    }
     if (r?.needForce) {
       const why = r.needForce === 'blocked'
         ? `הסנכרונים מושהים כי נגמרה מכסת השורות החודשית בפריוריטי (עד ${r.blocked?.until || 'תחילת החודש'}).\nאם הגדלתם את המכסה — אפשר להמשיך.`
@@ -308,6 +320,17 @@ export default function SyncCenter({ open, onClose, sync, isDarkMode }) {
         </div>
 
         <div className="flex-1 overflow-y-auto overscroll-contain p-3 sm:p-4 space-y-3">
+          {/* 0. the breaker */}
+          {sync.authBlocked && (
+            <div role="alert" className={`rounded-2xl border p-4 ${isDarkMode ? 'bg-red-500/10 border-red-500/40 text-red-100' : 'bg-red-50 border-red-200 text-red-900'}`}>
+              <p className="font-bold flex items-center gap-2"><AlertTriangle className="w-5 h-5" />פריוריטי סירב להתחברות של האתר — כל הפניות לפריוריטי מושהות</p>
+              <p className="text-sm mt-1">הסיבה מפריוריטי: <b dir="ltr">{sync.authBlocked.msg}</b> ({fmtT(sync.authBlocked.at)}).</p>
+              <p className="text-sm mt-1">כדי לא לגרום לנעילת המשתמש (כל ניסיון כושל נספר), האתר לא פונה לפריוריטי עד {fmtT(sync.authBlocked.until)}, או עד שתחדש כאן. בדוק בפריוריטי שמשתמש ה-API בתוקף ולא נעול, ואז לחץ "חדש".</p>
+              <button type="button" className={`${btn} mt-2 text-white bg-red-600 hover:bg-red-700`}
+                onClick={async () => { if (window.confirm('לחדש את הפניות לפריוריטי? כדאי רק אחרי שהמשתמש תוקן — אם עדיין לא, הניסיון הבא יקרב נעילה.')) { try { await sync.clearAuth(); setNote('הפניות לפריוריטי חודשו — הסנכרון הבא יבדוק'); } catch (e) { setNote(`לא הצליח: ${e.message}`); } } }}>
+                המשתמש תקין — חדש פניות לפריוריטי</button>
+            </div>
+          )}
           {/* 1. health */}
           {(alert?.open || blocked) && !sync.busy ? (
             <div role="alert" className={`rounded-2xl border p-4 ${isDarkMode ? 'bg-red-500/10 border-red-500/40 text-red-100' : 'bg-red-50 border-red-200 text-red-900'}`}>

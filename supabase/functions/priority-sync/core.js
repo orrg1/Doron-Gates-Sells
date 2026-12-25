@@ -934,14 +934,14 @@ var creditKinds = (lines = []) => {
   });
   return out;
 };
-var returnsAnalysis = (lines = [], { fromIso, toIso, prevFromIso } = {}) => {
+var returnsAnalysis = (lines = [], { fromIso, toIso, prevFromIso, prevToIso = null } = {}) => {
   const inWin = (d) => d >= fromIso && d <= toIso;
   const prod = {}, cust = {}, inv = {}, months = {};
   let sold = 0, goods = 0, money = 0, prevGoods = 0, prevMoney = 0, prevSold = 0;
   const corrPending = [];
   const kinds = creditKinds(lines.filter((l) => l.d >= (prevFromIso || fromIso)));
   lines.forEach((l) => {
-    const isPrev = prevFromIso && l.d >= prevFromIso && l.d < fromIso;
+    const isPrev = prevFromIso && l.d >= prevFromIso && (prevToIso ? l.d <= prevToIso : l.d < fromIso);
     if (!inWin(l.d) && !isPrev) return;
     const corr = kinds.get(l);
     if (corr) {

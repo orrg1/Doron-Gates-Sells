@@ -59,11 +59,37 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 // ── Priority (read only) ──
 const auth = () => 'Basic ' + btoa(`${PAT}:PAT`);
+// ── Breaker: when Priority refuses the login (expired / locked / 401), stop asking at once —
+// every failed login counts towards Priority locking the user. Paused until the person resumes
+// (sync center) or AUTH_PAUSE_H hours pass; then one try decides again.
+const AUTH_PAUSE_H = 12;
+const AUTH_HARD = /\b401\b|unauthori[sz]ed|authentication failed|account locked|too many failed login|password (has )?expired|user (is )?(locked|disabled|expired)/i;
+class AuthError extends Error {}
+let authBlockCache: any = undefined; // read once per run
+async function authBlocked() {
+  if (authBlockCache === undefined) {
+    const { data } = await sb.from('app_state').select('value').eq('key', 'priorityAuthBlocked').maybeSingle();
+    let v: any = null; try { v = data?.value ? JSON.parse(data.value) : null; } catch { v = null; }
+    authBlockCache = v?.until && Date.parse(v.until) > Date.now() ? v : null;
+  }
+  return authBlockCache;
+}
+async function tripAuthBreaker(msg: string, where: string) {
+  const v = { at: new Date().toISOString(), until: new Date(Date.now() + AUTH_PAUSE_H * 3600_000).toISOString(), msg: String(msg).slice(0, 200), where };
+  authBlockCache = v;
+  await writeState({ priorityAuthBlocked: v }).catch(() => {});
+}
 async function priorityGet(path: string) {
+  const blk = await authBlocked();
+  if (blk) throw new AuthError(`מושהה: פריוריטי סירב להתחברות (${blk.msg}) — לא פונים אליו עד ${new Date(blk.until).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem' })} או עד חידוש במרכז הסנכרון`);
   const res = await fetch(`${ROOT}/${path}`, { method: 'GET', headers: { Authorization: auth(), Accept: 'application/json' } });
   const text = await res.text();
   let data: any = null; try { data = JSON.parse(text); } catch { /* xml */ }
-  if (!res.ok) throw new Error(data?.error?.message || data?.FORM?.InterfaceErrors?.text || text.slice(0, 300) || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const msg = data?.error?.message || data?.FORM?.InterfaceErrors?.text || text.slice(0, 300) || `HTTP ${res.status}`;
+    if (res.status === 401 || AUTH_HARD.test(msg)) { await tripAuthBreaker(res.status === 401 && !AUTH_HARD.test(msg) ? `HTTP 401 ${msg}`.slice(0, 200) : msg, 'sync'); throw new AuthError(msg); }
+    throw new Error(msg);
+  }
   return { data, text };
 }
 // ctr (optional) collects the rows Priority returned — what its quota counts (sub-form rows included)
@@ -84,7 +110,7 @@ async function query(form: string, opts: Record<string, string>, ctr?: { rows: n
   return out;
 }
 const QUOTA_ERR = /limit exceeded|transactions limit/i;
-const AUTH_ERR = /\b401\b|unauthori[sz]ed|authentication failed/i;
+const AUTH_ERR = /\b401\b|unauthori[sz]ed|authentication failed|account locked|too many failed login|מושהה: פריוריטי סירב/i;
 const israelDay = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(d);
 const firstOfNextMonth = () => { const d = new Date(israelDay() + 'T00:00:00Z'); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)).toISOString().slice(0, 10); };
 async function addUsage(source: string, part: string, rows: number, calls: number) {
@@ -348,12 +374,13 @@ async function tick() {
     let forms: any = null;
     let schemaRefreshed = false;
     let quotaHit = '';
+    let authHit = '';
     const pending = job.steps.filter((s: any) => !s.done && !s.failed);
     const usage: Record<string, { rows: number; calls: number }> = {};
     if (pending.length) {
       forms = await loadSchema();
       await pool(pending, PARALLEL, async (step: any) => {
-        if (Date.now() - started > STEP_BUDGET_MS || quotaHit) return;
+        if (Date.now() - started > STEP_BUDGET_MS || quotaHit || authHit) return;
         const ctr = { rows: 0, calls: 0 };
         const q = (form: string, opts: Record<string, string>) => query(form, opts, ctr);
         try {
@@ -373,6 +400,8 @@ async function tick() {
           step.lastError = msg;
           // the quota ran out: no retries (each would be refused) — the whole job stops
           if (QUOTA_ERR.test(msg)) { quotaHit = msg; step.failed = msg; }
+          // Priority refused the login: no retries (each one counts towards locking the user) — the whole job stops
+          else if (e instanceof AuthError) { authHit = msg; step.failed = msg; }
           else if (step.attempts >= MAX_ATTEMPTS) { step.failed = msg; addLog(job, `${step.id}: נכשל — ${msg}`); }
         } finally {
           step.rows = (step.rows || 0) + ctr.rows;
@@ -383,6 +412,10 @@ async function tick() {
       });
       const src = job.trigger === 'nightly' ? (job.plan?.weekly ? 'weekly' : 'nightly') : 'manual';
       for (const [part, u] of Object.entries(usage)) await addUsage(src, part, u.rows, u.calls).catch(() => {});
+      if (authHit) {
+        job.steps.forEach((s: any) => { if (!s.done && !s.failed) s.failed = authHit; });
+        addLog(job, `פריוריטי סירב להתחברות (${authHit}) — הסנכרון נעצר בלי ניסיונות חוזרים, וכל הפניות לפריוריטי מושהות עד ${AUTH_PAUSE_H} שעות או עד חידוש במרכז הסנכרון. מה שכבר נקרא נשמר.`);
+      }
       if (quotaHit) {
         job.steps.forEach((s: any) => { if (!s.done && !s.failed) s.failed = quotaHit; });
         addLog(job, 'נגמרה מכסת שורות הקריאה החודשית בפריוריטי — הסנכרון נעצר (בלי ניסיונות חוזרים). מה שכבר נקרא נשמר.');
@@ -732,6 +765,9 @@ Deno.serve(async (req) => {
       const parts = body.parts ? cleanParts(body.parts) : LEGACY[body.kind === 'full' ? 'full' : 'incremental'];
       if (!Object.keys(parts).length) return json({ error: 'לא נבחר מה לסנכרן' }, 400);
       // the quota: paused (ran out) or nearly used up → the sync center asks the person first (force)
+      const ab = await authBlocked();
+      if (ab && !body.force) return json({ needForce: 'auth', authBlocked: ab });
+      if (ab && body.force) { await writeState({ priorityAuthBlocked: null }); authBlockCache = null; }
       if (!body.force) {
         const q = await quotaInfo();
         if (q.blocked) return json({ needForce: 'blocked', ...q });
@@ -740,6 +776,11 @@ Deno.serve(async (req) => {
       const label = String(body.label || (body.kind === 'full' ? 'סנכרון מלא' : 'סנכרון ידני')).slice(0, 60);
       const r = await createJob({ parts, label, trigger: 'manual', by: caller, months: body.months != null ? Number(body.months) : undefined });
       return json({ id: r.job.id, existing: r.existing });
+    }
+    if (action === 'auth-clear') {
+      if (caller === 'scheduler') return json({ error: 'not allowed' }, 403);
+      await writeState({ priorityAuthBlocked: null });
+      return json({ ok: true });
     }
     if (action === 'quota-clear') {
       if (caller === 'scheduler') return json({ error: 'not allowed' }, 403);
@@ -753,6 +794,7 @@ Deno.serve(async (req) => {
       if (recent && recent.length) return json({ skipped: 'nightly job already created' });
       // today's Bank of Israel rates (best-effort; the last good rates stay if it fails)
       try { await refreshRates(); } catch { /* keeps the previous rates */ }
+      if (await authBlocked()) { try { await checkStale(); } catch { /* best-effort */ } return json({ skipped: 'Priority login refused — paused (breaker)' }); }
       const q = await quotaInfo();
       // quota ran out this month: nothing is read until the 1st (or until the person resumes in the sync center)
       if (q.blocked) { try { await checkStale(); } catch { /* best-effort */ } return json({ skipped: `quota paused until ${q.blocked.until}` }); }

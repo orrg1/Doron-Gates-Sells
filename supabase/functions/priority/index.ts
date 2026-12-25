@@ -57,11 +57,33 @@ const json = (body: unknown, status = 200) =>
 
 const authHeader = () => 'Basic ' + btoa(`${PAT}:PAT`);
 
+// ── Breaker (shared with the sync server): Priority refused the login → stop asking at once.
+// Every failed login counts towards Priority locking the user.
+const AUTH_PAUSE_H = 12;
+const AUTH_HARD = /\b401\b|unauthori[sz]ed|authentication failed|account locked|too many failed login|password (has )?expired|user (is )?(locked|disabled|expired)/i;
+const authMsg = 'פריוריטי סירב להתחברות של האתר (פג תוקף / נעול) — הפניות לפריוריטי מושהות. אפשר לחדש במרכז הסנכרון אחרי שהמשתמש תקין.';
+const breakerSb = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, { auth: { persistSession: false } });
+async function readAuthBlock() {
+  const { data } = await breakerSb.from('app_state').select('value').eq('key', 'priorityAuthBlocked').maybeSingle();
+  let v: any = null; try { v = data?.value ? JSON.parse(data.value) : null; } catch { v = null; }
+  return v?.until && Date.parse(v.until) > Date.now() ? v : null;
+}
+let authTripped = false;
 async function priorityGet(path: string): Promise<{ ok: boolean; status: number; data: any; text: string }> {
+  if (authTripped) return { ok: false, status: 503, data: { error: { message: authMsg } }, text: authMsg };
   const res = await fetch(`${ROOT}/${path}`, { method: 'GET', headers: { Authorization: authHeader(), Accept: 'application/json' } });
   const text = await res.text();
   let data: any = null;
   try { data = JSON.parse(text); } catch { /* XML ($metadata) or empty */ }
+  if (!res.ok) {
+    const msg = data?.error?.message || data?.FORM?.InterfaceErrors?.text || text.slice(0, 300) || `HTTP ${res.status}`;
+    if (res.status === 401 || AUTH_HARD.test(msg)) {
+      authTripped = true;
+      const value = JSON.stringify({ at: new Date().toISOString(), until: new Date(Date.now() + AUTH_PAUSE_H * 3600_000).toISOString(), msg: (res.status === 401 && !AUTH_HARD.test(msg) ? `HTTP 401 ${msg}` : msg).slice(0, 200), where: 'site' });
+      await breakerSb.from('app_state').upsert({ key: 'priorityAuthBlocked', value, updated_at: new Date().toISOString(), updated_by: 'Priority (סנכרון שרת)' });
+      return { ok: false, status: 503, data: { error: { message: authMsg } }, text: authMsg };
+    }
+  }
   return { ok: res.ok, status: res.status, data, text };
 }
 
@@ -130,6 +152,8 @@ Deno.serve(async (req) => {
   try { body = await req.json(); } catch { return json({ error: 'bad JSON body' }, 400); }
   const action = body.action || 'query';
 
+  // Priority refused the login recently → don't try again (it would count towards locking the user)
+  if (action === 'ping' || action === 'describe') { if (await readAuthBlock()) return json({ error: authMsg, auth: true }, 503); }
   if (action === 'ping') {
     const r = await priorityGet('CUSTOMERS?$top=1&$select=CUSTNAME');
     return json({ ok: r.ok, status: r.status, error: r.ok ? null : priorityError(r) }, r.ok ? 200 : 502);
@@ -173,6 +197,7 @@ Deno.serve(async (req) => {
     const { data: hit } = await admin.from('priority_cache').select('at,value').eq('key', cacheKey).maybeSingle();
     if (hit && Date.now() - new Date(hit.at).getTime() < cacheHours * 3600_000) return json({ ...hit.value, cachedAt: hit.at });
   }
+  if (await readAuthBlock()) return json({ error: authMsg, auth: true }, 503);
   // the monthly quota ran out → don't ask Priority (the answer would be an error anyway, and it may count)
   const blocked = await readStateKey(admin, 'priorityQuotaBlocked');
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());
