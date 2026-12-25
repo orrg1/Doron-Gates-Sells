@@ -1163,7 +1163,7 @@ export const salesOverview = (lines = [], { now = Date.now() } = {}) => {
   const w0 = iso(now - 6 * DAY);
   const sum = (a, b) => { let v = 0; for (const l of lines) if (l.d >= a && l.d <= b) v += l.v || 0; return v; };
   const firstBuy = {}, monthCust = new Set(), year = Number(today.slice(0, 4));
-  const byMonth = {}, byWeek = {}, cust30 = {};
+  const byMonth = {}, byWeek = {}, cust30 = {}; let lastDate = '';
   const d30 = iso(now - 29 * DAY);
   const weekStart = (d) => { const t = new Date(d + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() - t.getUTCDay()); return t.toISOString().slice(0, 10); };
   const w12 = weekStart(iso(now - 11 * 7 * DAY));
@@ -1174,7 +1174,8 @@ export const salesOverview = (lines = [], { now = Date.now() } = {}) => {
     const y = Number(l.d.slice(0, 4));
     if (y === year || y === year - 1) { const k = l.d.slice(5, 7); (byMonth[k] ||= { cur: 0, prev: 0 })[y === year ? 'cur' : 'prev'] += l.v || 0; }
     if (l.d >= w12 && l.d <= today) { const w = weekStart(l.d); byWeek[w] = (byWeek[w] || 0) + (l.v || 0); }
-    if (ck && l.d >= d30 && l.d <= today) { const c = (cust30[ck] ||= { c: l.c, v: 0 }); c.v += l.v || 0; }
+    if (ck && l.d >= d30 && l.d <= today) { const c = (cust30[ck] ||= { c: l.c, cid: l.cid || '', v: 0 }); c.v += l.v || 0; }
+    if (l.d <= today && (!lastDate || l.d > lastDate)) lastDate = l.d;
   }
   const newCust = [...monthCust].filter(c => firstBuy[c] >= mStart).length;
   const thisMonth = Number(today.slice(5, 7));
@@ -1184,7 +1185,7 @@ export const salesOverview = (lines = [], { now = Date.now() } = {}) => {
     mtd: sum(mStart, today), mtdLY: sum(ly(mStart), ly(today)),
     ytd: sum(yStart, today), ytdLY: sum(ly(yStart), ly(today)),
     week: sum(w0, today), weekLY: sum(ly(w0), ly(today)),
-    customersMonth: monthCust.size, newCustomers: newCust,
+    customersMonth: monthCust.size, newCustomers: newCust, lastDate,
     months, weeks, topCustomers: Object.values(cust30).sort((a, b) => b.v - a.v).slice(0, 8),
     hasLastYear: lines.some(l => l.d <= ly(mStart)),
     newReliable: lines.some(l => l.d <= ly(mStart)), // 'first purchase' only means something with a year of history before it
