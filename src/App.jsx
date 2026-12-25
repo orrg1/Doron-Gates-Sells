@@ -3131,7 +3131,8 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   const [aiInsightOpen, setAiInsightOpen] = useState(false);
   const [aiInsightLoading, setAiInsightLoading] = useState(false);
   const [aiInsightText, setAiInsightText] = useState('');
-  const [viewMode, setViewModeNow] = useState('suppliers'); // 'products' | 'suppliers'
+  const [viewMode, setViewModeNow] = useState(() => { try { return localStorage.getItem('procLastView') || 'schedule'; } catch { return 'schedule'; } });
+  useEffect(() => { try { localStorage.setItem('procLastView', viewMode); } catch { /* best-effort */ } }, [viewMode]);
   const setViewMode = useCallback((v) => startViewTransition(() => setViewModeNow(v)), []);
   // A view asked for from another screen (overview cards)
   useEffect(() => { if (!requestedView) return; setViewMode(requestedView); onRequestedViewHandled?.(); }, [requestedView]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -6735,77 +6736,64 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
     <div className="space-y-5 animate-in fade-in slide-in-from-bottom-4 duration-500">
 
 
-      {/* ── What needs action — four cards that also filter the table ── */}
+      {/* ── Head: four key numbers (each opens its place) + settings / AI on the side ── */}
       {(() => {
-        const cardCls = (active) => `text-right flex flex-col gap-1 px-4 py-3 rounded-2xl border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${active
-          ? (isDarkMode?'bg-slate-800 border-slate-300 ring-1 ring-slate-300':'bg-white border-slate-900 ring-1 ring-slate-900')
-          : (isDarkMode?'bg-slate-800 border-slate-700 hover:border-slate-500':'bg-white border-slate-200 hover:border-slate-400')}`;
-        const lbl = `text-xs font-semibold flex items-center gap-2 ${isDarkMode?'text-slate-400':'text-slate-500'}`;
-        const big = `text-2xl font-bold tabular-nums ${isDarkMode?'text-white':'text-slate-900'}`;
-        const sub = `text-xs sm:text-sm ${isDarkMode?'text-slate-400':'text-slate-500'}`;
-        const small = `max-sm:hidden text-xs ${isDarkMode?'text-slate-400':'text-slate-500'}`;
-        const isProducts = viewMode==='products';
-        const pick = (key) => {
-          if (key==='dead') { setActionFilter('all'); setViewMode('dead'); return; }
-          setViewMode('products');
-          setActionFilter(prev => (key==='all' || (prev===key && isProducts)) ? 'all' : key);
-        };
+        const muted = isDarkMode?'text-slate-400':'text-slate-500', strong = isDarkMode?'text-white':'text-slate-900';
+        const tile = `text-right px-4 py-3 rounded-2xl border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${isDarkMode?'bg-slate-800 border-slate-700 hover:bg-slate-700/40':'bg-white border-slate-200/80 hover:bg-slate-50'}`;
+        const wk = new Date(Date.now() + 7*DAY_MS).toISOString().slice(0,10);
+        const arriving = shipmentsEnriched.filter(x => x.stage.idx<=2 && x.arr && x.arr >= todayIso && x.arr <= wk).length;
+        const atPort = shipmentsEnriched.filter(x => x.stage.idx===2).length;
+        const tiles = [
+          { k:'order', t:'להזמין', v: actionKpis.orderCount, sub: `${actionKpis.urgentCount ? `${actionKpis.urgentCount} דחופים · ` : ''}${actionKpis.orderCost>0 ? `≈ ${formatShort(actionKpis.orderCost)}` : 'מוצרים'}`, dot: actionKpis.urgentCount ? procDotColor.now : null, go: () => setViewMode('schedule') },
+          { k:'late', t:'הזמנות באיחור', v: overdueOrders.length, sub: actionKpis.lateValue>0 ? formatShort(actionKpis.lateValue) : 'אין איחורים', dot: overdueOrders.length ? procDotColor.soon : null, go: () => setViewMode('orders') },
+          { k:'ship', t:'מגיעים השבוע', v: arriving, sub: atPort ? `${atPort} בנמל` : 'משלוחים', dot: null, go: () => setViewMode('shipments') },
+          { k:'excess', t:'מלאי עודף ותקוע', v: formatShort((excessSummary.value||0) + (deadStockValue||0)), sub: `עודף ${formatShort(excessSummary.value||0)} · תקוע ${formatShort(deadStockValue||0)}`, dot: null, go: () => setViewMode('excess') },
+        ];
+        const at = Math.max(prioSync.at || 0, lastSyncJob?.finished_at && lastSyncJob.status==='done' ? new Date(lastSyncJob.finished_at).getTime() : 0) || null;
+        const hrs = at ? (Date.now() - at) / 3600000 : null;
+        const ago = hrs==null ? 'עוד לא סונכרן' : hrs < 1 ? 'סונכרן לפני פחות משעה' : hrs < 48 ? `סונכרן לפני ${Math.round(hrs)} שעות` : `סונכרן לפני ${Math.round(hrs/24)} ימים`;
+        const noCost = completeness.total>0 ? completeness.total-completeness.withCost : 0;
         return (
-          <section aria-label="מה דורש פעולה" className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-4">
-            <button type="button" onClick={()=>pick('order')} aria-pressed={isProducts&&actionFilter==='order'} className={cardCls(isProducts&&actionFilter==='order')}>
-              <span className={lbl}><span className="w-2 h-2 rounded-full" style={{background:procDotColor.now}}/>להזמין</span>
-              <span className="flex items-baseline gap-2"><span className={big}>{actionKpis.orderCount}</span><span className={sub}>מוצרים{actionKpis.orderCost>0?` · ${formatShort(actionKpis.orderCost)}`:''}</span></span>
-              <span className={small}>{stockedCount>0 ? `${actionKpis.urgentCount} דחופים — המלאי ייגמר לפני שהזמנה תגיע${actionKpis.makeCount?` · ועוד ${actionKpis.makeCount} לייצור עצמי`:''}` : 'העלה קובץ מלאי כדי לחשב'}</span>
-            </button>
-            <button type="button" onClick={()=>pick('late')} aria-pressed={isProducts&&actionFilter==='late'} className={cardCls(isProducts&&actionFilter==='late')}>
-              <span className={lbl}><span className="w-2 h-2 rounded-full" style={{background:procDotColor.soon}}/>הזמנות באיחור</span>
-              <span className="flex items-baseline gap-2"><span className={big}>{overdueOrders.length}</span><span className={sub}>הזמנות{actionKpis.lateValue>0?` · ${formatShort(actionKpis.lateValue)}`:''}</span></span>
-              <span className={small}>{overdueOrders.length>0 ? 'תאריך האספקה עבר — כדאי להתקשר לספק' : 'אין הזמנות שעבר מועד האספקה שלהן'}</span>
-            </button>
-            <button type="button" onClick={()=>pick('dead')} aria-pressed={viewMode==='dead'} className={cardCls(viewMode==='dead')}>
-              <span className={lbl}><span className="w-2 h-2 rounded-full" style={{background:procDotColor.unknown}}/>מלאי תקוע</span>
-              <span className="flex items-baseline gap-2"><span className={big}>{formatShort(deadStockValue)}</span><span className={sub}>{deadStockData.length} פריטים</span></span>
-              <span className={small}>לא נמכרו {deadStockDays} יום ומעלה</span>
-            </button>
-            <button type="button" onClick={()=>pick('all')} className={cardCls(false)}>
-              <span className={lbl}><span className="w-2 h-2 rounded-full" style={{background:'#1F5FBF'}}/>ימי מלאי</span>
-              <span className="flex items-baseline gap-2"><span className={big}>{actionKpis.daysOfInventory ?? '—'}</span><span className={sub}>ימים{actionKpis.stockValue>0?` · שווי ${formatShort(actionKpis.stockValue)}`:''}</span></span>
-              <span className={small}>לחיצה מציגה את כל המוצרים</span>
-            </button>
+          <section aria-label="ראש מסך הרכש" className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className={`text-sm ${muted}`}>Priority · {ago}</p>
+              {lastSyncJob?.status==='error' && !prioSync.busy && <button type="button" onClick={()=>onOpenSyncCenter?.()} title={lastSyncJob.error||''} className={`text-xs font-semibold px-2 py-1 rounded ${procChipCls('now', isDarkMode)}`}>הסנכרון האחרון נכשל</button>}
+              {noCost>0 && <button type="button" onClick={()=>setSettingsOpen(true)} className={`text-xs font-semibold px-2 py-1 rounded ${procChipCls('watch', isDarkMode)}`}>{noCost} מוצרים בלי מחיר קנייה</button>}
+              <div className="flex-1"/>
+              <button type="button" onClick={()=>setSettingsOpen(true)} title={`מלאי יעד ${monthsToStock} ח׳ · זמן אספקה ${leadTime} ח׳ · בסיס ממוצע ${avgWindowMonths===0?'כל הנתונים':`${avgWindowMonths} ח׳`}`}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-sm font-semibold ${isDarkMode?'border-slate-600 text-slate-200 hover:bg-slate-700':'border-slate-200 text-slate-700 bg-white hover:bg-slate-50'}`}>
+                <SlidersHorizontal className="w-4 h-4"/> הגדרות וקבצים
+              </button>
+              <button type="button" onClick={generateProcurementInsight} title="תובנות רכש AI" aria-label="תובנות רכש AI"
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-sm font-semibold ${isDarkMode?'border-slate-600 text-slate-200 hover:bg-slate-700':'border-slate-200 text-slate-700 bg-white hover:bg-slate-50'}`}>
+                <Sparkles className="w-4 h-4"/><span className="max-sm:hidden">AI</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {tiles.map(x => (
+                <button key={x.k} type="button" onClick={x.go} className={tile}>
+                  <span className={`flex items-center gap-1.5 text-xs font-semibold ${muted}`}>{x.dot && <span className="w-2 h-2 rounded-full" style={{background:x.dot}}/>}{x.t}</span>
+                  <span className={`block text-2xl font-bold tabular-nums leading-tight mt-0.5 ${strong}`}>{typeof x.v === 'number' ? x.v.toLocaleString() : x.v}</span>
+                  <span className={`block text-[11px] ${muted}`}>{x.sub}</span>
+                </button>
+              ))}
+            </div>
           </section>
         );
       })()}
 
-      {/* ── Planning settings: one summary line; uploads & parameters open on demand ── */}
-      <section aria-label="הגדרות תכנון" className={`rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200'}`}>
-        <div className={`flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-sm ${isDarkMode?'text-slate-400':'text-slate-500'}`}>
-          <button type="button" onClick={()=>setSettingsOpen(v=>!v)} aria-expanded={settingsOpen}
-            className={`flex items-center gap-2 px-3 py-1.5 max-sm:py-2.5 rounded-lg border font-semibold ${isDarkMode?'border-slate-600 text-slate-200 hover:bg-slate-700':'border-slate-300 text-slate-700 hover:bg-slate-50'}`}>
-            <SlidersHorizontal className="w-4 h-4"/> קבצים והגדרות תכנון
-            <ChevronDown className={`w-4 h-4 transition-transform ${settingsOpen?'rotate-180':''}`}/>
-          </button>
-          <span className="max-sm:hidden"><b className={isDarkMode?'text-slate-200':'text-slate-800'}>מלאי יעד</b> {monthsToStock} ח׳</span>
-          <span className="max-sm:hidden opacity-40">|</span>
-          <span className="max-sm:hidden"><b className={isDarkMode?'text-slate-200':'text-slate-800'}>זמן אספקה ברירת מחדל</b> {leadTime} ח׳{Object.keys(leadTimeMap).length>0?` · ${Object.keys(leadTimeMap).length} ספקים עם זמן משלהם`:''}</span>
-          <span className="max-sm:hidden opacity-40">|</span>
-          <span className="max-sm:hidden"><b className={isDarkMode?'text-slate-200':'text-slate-800'}>בסיס ממוצע</b> {avgWindowMonths===0?'כל הנתונים':`${avgWindowMonths} ח׳`}</span>
-          <span className="max-sm:hidden opacity-40">|</span>
-          {(() => {
-            const at = Math.max(prioSync.at || 0, lastSyncJob?.finished_at && lastSyncJob.status==='done' ? new Date(lastSyncJob.finished_at).getTime() : 0) || null;
-            const hrs = at ? (Date.now() - at) / 3600000 : null;
-            const ago = hrs==null ? 'עוד לא סונכרן' : hrs < 1 ? 'לפני פחות משעה' : hrs < 48 ? `לפני ${Math.round(hrs)} שעות` : `לפני ${Math.round(hrs/24)} ימים`;
-            return <span className="max-sm:hidden"><b className={isDarkMode?'text-slate-200':'text-slate-800'}>Priority</b> {hrs==null ? ago : `סונכרן ${ago}`}</span>;
-          })()}
-          <div className="flex-1"/>
-          {lastSyncJob?.status==='error' && !prioSync.busy && (
-            <button type="button" onClick={()=>onOpenSyncCenter?.()} title={lastSyncJob.error||''} className={`text-xs font-semibold px-2 py-1 rounded ${procChipCls('now', isDarkMode)}`}>הסנכרון האחרון נכשל</button>
-          )}
-          {completeness.total>0 && completeness.withCost<completeness.total && (
-            <button type="button" onClick={()=>setSettingsOpen(true)} className={`text-xs font-semibold px-2 py-1 rounded ${procChipCls('watch', isDarkMode)}`}>{completeness.total-completeness.withCost} מוצרים בלי מחיר קניה</button>
-          )}
-        </div>
-        {settingsOpen && (
-          <div className={`border-t p-4 space-y-4 ${isDarkMode?'border-slate-700':'border-slate-100'}`}>
+      {/* ── Settings & files: a side panel (doesn't push the screen down) ── */}
+        {settingsOpen && createPortal(
+          <div className="fixed inset-0 z-[60]" dir="rtl" role="dialog" aria-modal="true" aria-label="הגדרות וקבצים">
+            <div className="absolute inset-0 bg-black/40" onClick={()=>setSettingsOpen(false)}/>
+            <aside className={`absolute left-0 top-0 h-full w-full max-w-4xl overflow-y-auto shadow-2xl ${isDarkMode?'bg-slate-900 text-slate-200':'bg-slate-50'}`}>
+              <div className={`sticky top-0 z-10 flex items-center gap-3 px-5 py-3 border-b ${isDarkMode?'bg-slate-900 border-slate-700':'bg-white border-slate-200'}`}>
+                <SlidersHorizontal className={`w-4 h-4 ${isDarkMode?'text-slate-400':'text-slate-500'}`}/>
+                <h2 className={`font-bold ${isDarkMode?'text-white':'text-slate-900'}`}>הגדרות וקבצים</h2>
+                <span className={`text-xs ${isDarkMode?'text-slate-400':'text-slate-500'}`}>מלאי יעד {monthsToStock} ח׳ · זמן אספקה {leadTime} ח׳ · בסיס ממוצע {avgWindowMonths===0?'כל הנתונים':`${avgWindowMonths} ח׳`}</span>
+                <button type="button" onClick={()=>setSettingsOpen(false)} aria-label="סגור" className={`mr-auto p-2 rounded-lg ${isDarkMode?'hover:bg-slate-800':'hover:bg-slate-100'}`}><X className="w-5 h-5"/></button>
+              </div>
+          <div className="p-4 space-y-4">
       {renderFilesPanel()}
       {/* Planning parameters */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -6981,8 +6969,9 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
       )}
 
           </div>
+            </aside>
+          </div>, document.body
         )}
-      </section>
 
       {/* ABC-XYZ Legend */}
       {showLegend && (
@@ -7046,44 +7035,59 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
         </div>
       )}
 
-      {/* View tabs — grouped by purpose: decide · follow up · analyze */}
-      <div className={`flex items-center gap-3 flex-wrap max-sm:-mx-3 max-sm:px-3 max-sm:py-1.5`}>
-        <div role="tablist" aria-label="תצוגות רכש" className={`flex flex-wrap max-sm:flex-nowrap max-sm:w-full max-sm:overflow-x-auto max-sm:[scrollbar-width:none] items-center gap-0.5 rounded-xl p-1 ${isDarkMode?'bg-slate-800':'bg-slate-200/70'}`}>
-          {(() => {
-            const lateCount = overdueOrders.length;
-            const priceUp = invoicePriceUps.length + poPriceDeviations.filter(o=>o.poPriceDiffPct>0).length;
-            const urgentSched = scheduleData.filter(p=>p.urgency==='critical'||p.urgency==='urgent').length;
-            const activeShipCount = shipmentsEnriched.filter(x=>x.stage.idx<=2).length;
-            const shipDelayedCount = shipmentsEnriched.filter(x=>x.stage.idx<2 && x.delayDays>0).length;
-            const groups = [
-              ['החלטות', [['suppliers','ספקים',null], ['products','כל המוצרים',null], ['schedule','לוח הזמנות', urgentSched>0?{n:urgentSched,k:'now'}:null]]],
-              ['מעקב', [['shipments','משלוחים בדרך', shipDelayedCount>0?{n:`${shipDelayedCount} נדחו`,k:'watch'}:(activeShipCount?{n:activeShipCount,k:'muted'}:null)], ['orders','הזמנות פתוחות', lateCount>0?{n:`${lateCount} באיחור`,k:'now'}:(openOrders.length?{n:openOrders.length,k:'muted'}:null)], ['prices','מחירי רכש', priceUp>0?{n:`${priceUp} עליות`,k:'watch'}:null]]],
-              ['ניתוח', [['scorecard','ציון ספקים',null], ['blocked','לא מזמינים', (Object.keys(orderBlock.suppliers).length+Object.keys(orderBlock.products).length)?{n:Object.keys(orderBlock.suppliers).length+Object.values(orderBlock.products).filter(x=>x==='stop').length,k:'muted'}:null], ['whatif','תרחיש',null], ['dead','מלאי תקוע', deadStockData.length?{n:deadStockData.length,k:'muted'}:null], ['stockouts','חוסרים', null], ['accuracy','דיוק התחזית', null], ['margin','מחירונים לעדכן', priceCheckRows.length || null], ['excess','מלאי עודף', excessSummary.poCount?{n:`${excessSummary.poCount} עם הזמנה`,k:'watch'}:(excessData.length?{n:excessData.length,k:'muted'}:null)]]],
-            ];
-            return groups.map(([gLabel, tabs], gi) => (
-              <React.Fragment key={gLabel}>
-                {gi>0 && <span aria-hidden="true" className={`shrink-0 w-px h-6 mx-1 ${isDarkMode?'bg-slate-700':'bg-slate-200'}`}/>}
-                <span className={`max-sm:hidden text-xs px-1.5 ${isDarkMode?'text-slate-500':'text-slate-400'}`}>{gLabel}</span>
-                {tabs.map(([mode,label,badge]) => (
-                  <button key={mode} type="button" role="tab" aria-selected={viewMode===mode}
-                    onClick={(e) => { setViewMode(mode); if (mode!=='products') startViewTransition(() => setActionFilter('all')); if (mode==='suppliers' && viewMode==='suppliers') setVendor(null); e.currentTarget.scrollIntoView?.({block:'nearest',inline:'center',behavior:'smooth'}); }}
-                    className={`shrink-0 flex items-center gap-2 px-3 py-1.5 max-sm:py-2.5 rounded-lg text-sm font-semibold whitespace-nowrap transition-colors ${viewMode===mode
+      {/* View tabs — five places, each with a small inner switch */}
+      {(() => {
+        const lateCount = overdueOrders.length;
+        const priceUp = invoicePriceUps.length + poPriceDeviations.filter(o=>o.poPriceDiffPct>0).length;
+        const urgentSched = scheduleData.filter(p=>p.urgency==='critical'||p.urgency==='urgent').length;
+        const shipDelayedCount = shipmentsEnriched.filter(x=>x.stage.idx<2 && x.delayDays>0).length;
+        const blockedN = Object.keys(orderBlock.suppliers).length+Object.values(orderBlock.products).filter(x=>x==='stop').length;
+        const GROUPS = [
+          { id:'order', label:'להזמין', badge: urgentSched ? { n: `${urgentSched} דחופים`, k:'now' } : null, subs: [['schedule','לפי ספק']] },
+          { id:'transit', label:'בדרך', badge: lateCount ? { n:`${lateCount} באיחור`, k:'now' } : shipDelayedCount ? { n:`${shipDelayedCount} נדחו`, k:'watch' } : null,
+            subs: [['orders','הזמנות פתוחות', lateCount ? `${lateCount} באיחור` : (openOrders.length || null)], ['shipments','משלוחים', shipDelayedCount ? `${shipDelayedCount} נדחו` : null]] },
+          { id:'suppliers', label:'ספקים', badge: null, subs: [['suppliers','רשימה'], ['scorecard','ציון והשוואה'], ['blocked','לא מזמינים', blockedN || null]] },
+          { id:'stock', label:'מלאי', badge: excessSummary.poCount ? { n:`${excessSummary.poCount} עודף עם הזמנה`, k:'watch' } : null,
+            subs: [['products','כל המוצרים'], ['stockouts','חוסרים'], ['excess','עודף', excessData.length || null], ['dead','תקוע', deadStockData.length || null]] },
+          { id:'analysis', label:'ניתוח', badge: priceUp ? { n:`${priceUp} עליות מחיר`, k:'watch' } : null,
+            subs: [['prices','מחירי רכש', priceUp ? `${priceUp} עליות` : null], ['margin','מחירונים לעדכן', priceCheckRows.length || null], ['accuracy','דיוק התחזית'], ['whatif','תרחיש']] },
+        ];
+        const cur = GROUPS.find(g => g.subs.some(([m]) => m===viewMode)) || GROUPS[0];
+        const go = (mode) => { setViewMode(mode); if (mode!=='products') startViewTransition(() => setActionFilter('all')); if (mode==='suppliers' && viewMode==='suppliers') setVendor(null); };
+        const lastSub = (g) => { try { const v = JSON.parse(localStorage.getItem('procLastSub')||'{}')[g.id]; if (g.subs.some(([m]) => m===v)) return v; } catch { /* none */ } return g.subs[0][0]; };
+        const remember = (gid, mode) => { try { const o = JSON.parse(localStorage.getItem('procLastSub')||'{}'); o[gid] = mode; localStorage.setItem('procLastSub', JSON.stringify(o)); } catch { /* best-effort */ } };
+        return (
+          <div className="space-y-2.5">
+            <div role="tablist" aria-label="תצוגות רכש" className={`flex max-sm:w-full overflow-x-auto [scrollbar-width:none] md:inline-flex items-center gap-0.5 rounded-xl p-1 ${isDarkMode?'bg-slate-800':'bg-slate-200/70'}`}>
+              {GROUPS.map(g => {
+                const on = g.id===cur.id;
+                return (
+                  <button key={g.id} type="button" role="tab" aria-selected={on}
+                    onClick={(e) => { if (!on) go(lastSub(g)); e.currentTarget.scrollIntoView?.({block:'nearest',inline:'center'}); }}
+                    className={`shrink-0 flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold whitespace-nowrap transition-colors ${on
                       ? (isDarkMode?'bg-slate-700 text-white shadow':'bg-white text-slate-900 shadow-sm')
                       : (isDarkMode?'text-slate-400 hover:text-slate-200':'text-slate-600 hover:text-slate-900')}`}>
-                    {label}
-                    {badge && <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${procChipCls(badge.k, isDarkMode)}`}>{badge.n}</span>}
+                    {g.label}
+                    {g.badge && <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${procChipCls(g.badge.k, isDarkMode)}`}>{g.badge.n}</span>}
+                  </button>
+                );
+              })}
+            </div>
+            {cur.subs.length > 1 && (
+              <div role="tablist" aria-label={`תצוגות ${cur.label}`} className="flex flex-wrap items-center gap-1">
+                {cur.subs.map(([m, l, n]) => (
+                  <button key={m} type="button" role="tab" aria-selected={viewMode===m} onClick={() => { go(m); remember(cur.id, m); }}
+                    className={`px-3 py-1 rounded-full text-xs font-semibold border transition-colors ${viewMode===m
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : (isDarkMode?'border-slate-600 text-slate-300 hover:bg-slate-700':'border-slate-200 bg-white text-slate-600 hover:bg-slate-50')}`}>
+                    {l}{n != null && n !== '' ? <span className="mr-1 opacity-70">{n}</span> : null}
                   </button>
                 ))}
-              </React.Fragment>
-            ));
-          })()}
-        </div>
-        <div className="flex-1"/>
-        <button type="button" onClick={generateProcurementInsight}
-          className={`max-sm:hidden flex items-center gap-2 px-4 py-2 rounded-xl border text-sm font-semibold transition-colors ${isDarkMode?'border-slate-600 text-slate-200 hover:bg-slate-700':'border-slate-300 text-slate-700 bg-white hover:bg-slate-50'}`}>
-          <Sparkles className="w-4 h-4"/> תובנות רכש AI
-        </button>
-      </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Suppliers: list → supplier page */}
       {viewMode==='suppliers' && renderVendors()}
