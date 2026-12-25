@@ -6737,11 +6737,11 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
 
       {/* ── What needs action — four cards that also filter the table ── */}
       {(() => {
-        const cardCls = (active) => `text-right flex flex-col gap-1 sm:gap-1.5 p-3 sm:p-4 rounded-2xl border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${active
+        const cardCls = (active) => `text-right flex flex-col gap-1 px-4 py-3 rounded-2xl border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${active
           ? (isDarkMode?'bg-slate-800 border-slate-300 ring-1 ring-slate-300':'bg-white border-slate-900 ring-1 ring-slate-900')
           : (isDarkMode?'bg-slate-800 border-slate-700 hover:border-slate-500':'bg-white border-slate-200 hover:border-slate-400')}`;
-        const lbl = `text-sm font-semibold flex items-center gap-2 ${isDarkMode?'text-slate-300':'text-slate-600'}`;
-        const big = `text-2xl sm:text-3xl font-bold tabular-nums ${isDarkMode?'text-white':'text-slate-900'}`;
+        const lbl = `text-xs font-semibold flex items-center gap-2 ${isDarkMode?'text-slate-400':'text-slate-500'}`;
+        const big = `text-2xl font-bold tabular-nums ${isDarkMode?'text-white':'text-slate-900'}`;
         const sub = `text-xs sm:text-sm ${isDarkMode?'text-slate-400':'text-slate-500'}`;
         const small = `max-sm:hidden text-xs ${isDarkMode?'text-slate-400':'text-slate-500'}`;
         const isProducts = viewMode==='products';
@@ -7048,7 +7048,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
 
       {/* View tabs — grouped by purpose: decide · follow up · analyze */}
       <div className={`flex items-center gap-3 flex-wrap max-sm:-mx-3 max-sm:px-3 max-sm:py-1.5`}>
-        <div role="tablist" aria-label="תצוגות רכש" className={`flex flex-wrap max-sm:flex-nowrap max-sm:w-full max-sm:overflow-x-auto max-sm:[scrollbar-width:none] items-center gap-1 rounded-xl p-1 border shadow-sm ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200'}`}>
+        <div role="tablist" aria-label="תצוגות רכש" className={`flex flex-wrap max-sm:flex-nowrap max-sm:w-full max-sm:overflow-x-auto max-sm:[scrollbar-width:none] items-center gap-0.5 rounded-xl p-1 ${isDarkMode?'bg-slate-800':'bg-slate-200/70'}`}>
           {(() => {
             const lateCount = overdueOrders.length;
             const priceUp = invoicePriceUps.length + poPriceDeviations.filter(o=>o.poPriceDiffPct>0).length;
@@ -7067,11 +7067,11 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
                 {tabs.map(([mode,label,badge]) => (
                   <button key={mode} type="button" role="tab" aria-selected={viewMode===mode}
                     onClick={(e) => { setViewMode(mode); if (mode!=='products') startViewTransition(() => setActionFilter('all')); if (mode==='suppliers' && viewMode==='suppliers') setVendor(null); e.currentTarget.scrollIntoView?.({block:'nearest',inline:'center',behavior:'smooth'}); }}
-                    className={`shrink-0 flex items-center gap-2 px-3 py-2 max-sm:py-2.5 rounded-lg text-sm font-semibold whitespace-nowrap transition-colors ${viewMode===mode
-                      ? (isDarkMode?'bg-slate-200 text-slate-900':'bg-slate-900 text-white')
-                      : (isDarkMode?'text-slate-300 hover:bg-slate-700':'text-slate-600 hover:bg-slate-100')}`}>
+                    className={`shrink-0 flex items-center gap-2 px-3 py-1.5 max-sm:py-2.5 rounded-lg text-sm font-semibold whitespace-nowrap transition-colors ${viewMode===mode
+                      ? (isDarkMode?'bg-slate-700 text-white shadow':'bg-white text-slate-900 shadow-sm')
+                      : (isDarkMode?'text-slate-400 hover:text-slate-200':'text-slate-600 hover:text-slate-900')}`}>
                     {label}
-                    {badge && <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${viewMode===mode?'bg-white/20 text-inherit':procChipCls(badge.k, isDarkMode)}`}>{badge.n}</span>}
+                    {badge && <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${procChipCls(badge.k, isDarkMode)}`}>{badge.n}</span>}
                   </button>
                 ))}
               </React.Fragment>
