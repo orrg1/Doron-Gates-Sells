@@ -1356,13 +1356,11 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
     </div>
   );
   return (
-    <div className="space-y-6 animate-in fade-in duration-400">
-      {uploadCards}
-
+    <div className="space-y-4 animate-in fade-in duration-400">
       {monthlyData.length>0 && (
         <>
           {periodBar}
-          <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
             <KPICard title="לקוחות" formatted={kpis.count.toLocaleString()} icon={User} color="purple" isDarkMode={isDarkMode}/>
             <KPICard title="הכנסה כוללת" formatted={formatShort(kpis.totalRevenue)} icon={DollarSign} color="blue" isDarkMode={isDarkMode}/>
             <KPICard title="לקוחות חדשים" formatted={kpis.newCount.toString()} icon={ArrowUpRight} color="green" isDarkMode={isDarkMode}/>
@@ -1371,37 +1369,27 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
             <KPICard title="ריכוזיות (5 מובילים)" formatted={`${kpis.top5Pct.toFixed(0)}%`} icon={TriangleAlert} color={kpis.top5Pct>50?'amber':'cyan'} subtext={`לקוח בודד: ${kpis.top1Pct.toFixed(0)}%`} isDarkMode={isDarkMode}/>
           </div>
 
-          <div className={`p-5 rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
-            <h3 className={`font-bold flex items-center gap-2 mb-4 ${isDarkMode?'text-white':'text-slate-800'}`}><PieChartIcon className="w-4 h-4 text-slate-400"/>פילוח לקוחות (ABC לפי הכנסה)</h3>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
-              <ResponsiveContainer width="100%" height={240}>
-                <PieChart>
-                  <Pie data={abcSegments} cx="50%" cy="50%" innerRadius={55} outerRadius={85} paddingAngle={3} dataKey="value" stroke="none">
-                    {abcSegments.map((seg,i) => (
-                      <Cell key={i} fill={seg.name==='A'?'#f59e0b':seg.name==='B'?'#3b82f6':(isDarkMode?'#475569':'#cbd5e1')}/>
-                    ))}
-                  </Pie>
-                  <RechartsTooltip
-                    formatter={(v,n,p)=>[`${formatCurrency(v)} (${p.payload.count} לקוחות)`, `קבוצה ${p.payload.name}`]}
-                    contentStyle={{backgroundColor:isDarkMode?'#1e293b':'#fff',borderColor:isDarkMode?'#334155':'#e2e8f0',borderRadius:'12px',color:isDarkMode?'#f1f5f9':'#0f172a'}}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
-              <div className="space-y-2">
-                {abcSegments.map((seg,i) => (
-                  <div key={i} className={`flex items-center justify-between px-3 py-2.5 rounded-xl ${isDarkMode?'bg-slate-700/30':'bg-slate-50'}`}>
-                    <div className="flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{background: seg.name==='A'?'#f59e0b':seg.name==='B'?'#3b82f6':(isDarkMode?'#475569':'#cbd5e1')}}/>
-                      <span className={`text-sm font-bold ${isDarkMode?'text-white':'text-slate-800'}`}>קבוצה {seg.name}</span>
-                      <span className={`text-xs ${isDarkMode?'text-slate-500':'text-slate-400'}`}>{seg.count} לקוחות</span>
-                    </div>
-                    <span className={`text-sm font-bold ${isDarkMode?'text-emerald-400':'text-emerald-600'}`}>{formatShort(seg.value)}</span>
-                  </div>
-                ))}
-                <p className={`text-[11px] mt-1 ${isDarkMode?'text-slate-500':'text-slate-400'}`}>A = 80% מההכנסה · B = עד 95% · C = שאר 5%</p>
+          {abcSegments.length>0 && (() => {
+            const tot = abcSegments.reduce((a, x) => a + x.value, 0) || 1;
+            const col = (n) => n==='A'?'#f59e0b':n==='B'?'#3b82f6':(isDarkMode?'#475569':'#cbd5e1');
+            return (
+              <div className={`px-4 py-3 rounded-2xl border flex flex-wrap items-center gap-x-5 gap-y-2 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200/80'}`}>
+                <span className={`text-sm font-bold ${isDarkMode?'text-slate-100':'text-slate-800'}`} title="A = 80% מההכנסה · B = עד 95% · C = שאר 5%">פילוח ABC</span>
+                <div className="flex-1 min-w-[160px] h-2.5 rounded-full overflow-hidden flex" dir="rtl">
+                  {abcSegments.map(seg => <div key={seg.name} style={{ width: `${seg.value / tot * 100}%`, background: col(seg.name) }} title={`קבוצה ${seg.name}: ${formatCurrency(seg.value)} · ${seg.count} לקוחות`} />)}
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                  {abcSegments.map(seg => (
+                    <span key={seg.name} className="inline-flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full" style={{ background: col(seg.name) }} />
+                      <b className={isDarkMode?'text-slate-200':'text-slate-700'}>{seg.name}</b>
+                      <span className={isDarkMode?'text-slate-400':'text-slate-500'}>{seg.count} לקוחות · {formatShort(seg.value)}</span>
+                    </span>
+                  ))}
+                </div>
               </div>
-            </div>
-          </div>
+            );
+          })()}
 
           <div className={`rounded-2xl border overflow-hidden ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
             <div className={`px-5 py-4 border-b flex flex-wrap justify-between items-center gap-3 ${isDarkMode?'border-slate-700':'border-slate-100'}`}>
@@ -1573,6 +1561,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
 
       {topBlock}
       {crossBlock}
+      {uploadCards}
     </div>
   );
 };
@@ -9829,10 +9818,10 @@ const App = ({ access = { full: true, areas: [] } }) => {
 
           {/* Customers — one area, four sections */}
           {activeTab==='customers' && (
-            <div role="tablist" aria-label="לקוחות" className={`flex gap-1 p-1 rounded-xl mb-4 overflow-x-auto ${isDarkMode?'bg-slate-800':'bg-slate-200/70'}`}>
+            <div role="tablist" aria-label="לקוחות" className={`flex md:inline-flex gap-0.5 p-0.5 rounded-lg mb-4 overflow-x-auto max-w-full ${isDarkMode?'bg-slate-800':'bg-slate-200/70'}`}>
               {[['list','כל הלקוחות',null],['opps','הזדמנויות מכירה',duePairs.length||null],...(full?[['debts','חובות וגבייה',custAttention.follow||null],['marks','סימונים ומעקב',(custAttention.follow+custAttention.until)||null]]:[])].map(([id,label,n]) => (
                 <button key={id} type="button" role="tab" aria-selected={custSection===id} onClick={()=>setCustSection(id)}
-                  className={`shrink-0 flex-1 min-h-[40px] px-3 rounded-lg text-sm font-semibold whitespace-nowrap ${custSection===id?(isDarkMode?'bg-slate-700 text-white shadow':'bg-white text-slate-900 shadow'):(isDarkMode?'text-slate-400 hover:text-slate-200':'text-slate-600 hover:text-slate-900')}`}>
+                  className={`shrink-0 flex-1 md:flex-none min-h-[36px] px-4 rounded-md text-sm font-semibold whitespace-nowrap ${custSection===id?(isDarkMode?'bg-slate-700 text-white shadow':'bg-white text-slate-900 shadow'):(isDarkMode?'text-slate-400 hover:text-slate-200':'text-slate-600 hover:text-slate-900')}`}>
                   {label}{n ? <span className={`mr-1.5 text-[11px] px-1.5 py-0.5 rounded-full tabular-nums ${custSection===id?(isDarkMode?'bg-slate-600':'bg-slate-100'):(isDarkMode?'bg-slate-700':'bg-white/70')}`}>{n}</span> : null}
                 </button>
               ))}
