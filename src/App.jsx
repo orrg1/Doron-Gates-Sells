@@ -5425,6 +5425,7 @@ const renderProductRow = (p) => {
   // ── Order calendar & spend forecast ──
   const calendar = useMemo(() => orderCalendar(products, { monthsToStock, openOrders: ordersEnriched, skipSuppliers: [OWN_MADE] }), [products, monthsToStock, ordersEnriched]);
   const [calOpen, setCalOpen] = useState(null);
+  const [calUrg, setCalUrg] = useState('');
   const renderCalendar = () => {
     const muted = isDarkMode?'text-slate-400':'text-slate-500', strong = isDarkMode?'text-slate-100':'text-slate-800';
     const box = `rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`;
@@ -5435,16 +5436,35 @@ const renderProductRow = (p) => {
     const badge = (d) => d <= 0 ? ['עכשיו', procChipCls('now', isDarkMode)] : d <= 7 ? ['השבוע', procChipCls('watch', isDarkMode)] : d <= 14 ? ['בשבועיים', procChipCls('watch', isDarkMode)] : [null, procChipCls('muted', isDarkMode)];
     const supsInCash = [...new Set(calendar.months.flatMap(m => Object.keys(m.bySup)))]
       .map(name => ({ name, total: calendar.months.reduce((a, m) => a + (m.bySup[name] || 0), 0) })).sort((a, b) => b.total - a.total);
+    const urgOf = (d) => d <= 0 ? 'now' : d <= 7 ? 'week' : d <= 31 ? 'month' : 'later';
+    const URG = [['now','עכשיו'],['week','השבוע'],['month','החודש']];
+    const urgCount = Object.fromEntries(URG.map(([k]) => [k, calendar.suppliers.filter(x => urgOf(x.daysToNext)===k)]));
+    const supShown = calUrg ? calendar.suppliers.filter(x => urgOf(x.daysToNext)===calUrg) : calendar.suppliers;
+    const makeN = actionKpis.makeCount || 0;
     return (
       <div className="space-y-4 animate-in fade-in duration-300">
-        <div className={`${box} p-5`}>
-          <p className={`font-bold ${strong}`}>לוח הזמנות</p>
-          <p className={`text-xs mt-0.5 ${muted}`}>לכל ספק — מתי ההזמנה הבאה צריכה לצאת (לפי המוצר הראשון שהמלאי שלו + מה שבדרך, פחות מלאי הביטחון, לא יחזיק את זמן האספקה), ואילו מוצרים כדאי לצרף אליה (שיגיעו לנקודת הזמנה עד 30 יום אחריה). לא כולל ייצור עצמי.</p>
+        <div className={`${box} px-4 py-3 flex flex-wrap items-center gap-2`}>
+          <p className={`font-bold ${strong}`}>להזמין — לפי ספק</p>
+          <span className={`text-xs ${muted}`}>{calendar.suppliers.length} ספקים · לחיצה על ספק פותחת את המוצרים ודף הזמנה</span>
+          <div className="flex flex-wrap gap-1.5 mr-auto">
+            <button type="button" aria-pressed={!calUrg} onClick={()=>setCalUrg('')} className={`text-xs px-2.5 py-1 rounded-full border font-semibold ${!calUrg?'bg-slate-900 text-white border-slate-900':(isDarkMode?'border-slate-600 text-slate-300':'border-slate-200 bg-white text-slate-600')}`}>הכל {calendar.suppliers.length}</button>
+            {URG.filter(([k]) => urgCount[k].length).map(([k, l]) => (
+              <button key={k} type="button" aria-pressed={calUrg===k} onClick={()=>setCalUrg(calUrg===k?'':k)} title={`שווי משוער ${formatShort(urgCount[k].reduce((a,x)=>a+(x.value||0),0))}`}
+                className={`text-xs px-2.5 py-1 rounded-full border font-semibold ${calUrg===k?'bg-slate-900 text-white border-slate-900':(isDarkMode?'border-slate-600 text-slate-300':'border-slate-200 bg-white text-slate-600')}`}>
+                <span className="inline-block w-1.5 h-1.5 rounded-full ml-1.5 align-middle" style={{background: k==='now'?procDotColor.now:k==='week'?procDotColor.soon:'#94a3b8'}}/>{l} {urgCount[k].length}
+              </button>
+            ))}
+          </div>
         </div>
+        <details className="group">
+          <summary className={`cursor-pointer text-xs ${muted} hover:underline list-none`}>איך מחושב "להזמין עד"?</summary>
+          <p className={`text-xs mt-1 ${muted}`}>
+לכל ספק — מתי ההזמנה הבאה צריכה לצאת (לפי המוצר הראשון שהמלאי שלו + מה שבדרך, פחות מלאי הביטחון, לא יחזיק את זמן האספקה), ואילו מוצרים כדאי לצרף אליה (שיגיעו לנקודת הזמנה עד 30 יום אחריה). לא כולל ייצור עצמי.</p>
+        </details>
         <div className={`${box} overflow-hidden`}>
           {!calendar.suppliers.length ? <p className={`px-5 py-10 text-center text-sm ${muted}`}>אין מוצרים עם מלאי ומכירות לחישוב</p> : (
             <ul className={`divide-y ${isDarkMode?'divide-slate-700/60':'divide-slate-100'}`}>
-              {calendar.suppliers.map(s => {
+              {supShown.map(s => {
                 const [bt, bc] = badge(s.daysToNext);
                 const open = calOpen === s.name;
                 return (
@@ -5464,6 +5484,21 @@ const renderProductRow = (p) => {
                     </button>
                     {open && (
                       <div className={`px-5 pb-4 space-y-2 ${isDarkMode?'bg-slate-900/30':'bg-slate-50/60'}`}>
+                        {(() => { const v = vendors.find(x => x.name===s.name); return v && (
+                          <div className="pt-3 flex flex-wrap gap-2">
+                            <button type="button" onClick={()=>openSupplierOrderSheet(v)} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-bold hover:bg-blue-700">דף הזמנה לספק (אנגלית)</button>
+                            <button type="button" onClick={()=>{ setVendor(s.name); setViewMode('suppliers'); }} className={`px-3 py-1.5 rounded-lg border text-xs font-semibold ${isDarkMode?'border-slate-600 text-slate-200':'border-slate-200 bg-white text-slate-700'}`}>עמוד הספק — לשנות כמויות</button>
+                          </div>); })()}
+                        {isNarrow ? (
+                          <ul className={`mt-2 rounded-xl border divide-y ${isDarkMode?'border-slate-700 divide-slate-700 bg-slate-800':'border-slate-200 divide-slate-100 bg-white'}`}>
+                            {sortRows('cal', s.joinItems).map(i => (
+                              <li key={i.k} className="px-3 py-2.5">
+                                <div className="flex items-start gap-2"><span className={`flex-1 min-w-0 text-sm font-semibold ${strong}`}>{i.n}</span><b className={`text-sm tabular-nums ${strong}`}>{i.qtyNext.toLocaleString()} יח׳</b></div>
+                                <p className={`text-xs mt-0.5 ${muted}`}><SkuLink sku={i.k}/> · מלאי {i.stock?.toLocaleString() ?? '—'}{i.incoming ? ` · בדרך ${i.incoming.toLocaleString()}` : ''} · מספיק ל-{i.cover} · <span className={i.late?'text-red-500 font-bold':''}>{i.late ? 'להזמין עכשיו' : `עד ${isoToDisplay(i.orderAt)}`}</span></p>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
                         <div className={`mt-2 overflow-x-auto rounded-xl border ${isDarkMode?'border-slate-700':'border-slate-200'}`}>
                           <table className={`w-full text-sm text-right min-w-[860px] ${isDarkMode?'text-slate-300 bg-slate-800':'text-slate-600 bg-white'}`}>
                             <thead className={`text-[11px] font-semibold ${isDarkMode?'bg-slate-900 text-slate-400':'bg-slate-50 text-slate-500'}`}>
@@ -5492,8 +5527,8 @@ const renderProductRow = (p) => {
                             </tbody>
                           </table>
                         </div>
+                        )}
                         <p className={`text-[11px] ${muted}`}>"מספיק ל" = מלאי + בדרך, בקצב המכירות. "(הבאה)" = עוד לא דחוף — כמות של {monthsToStock} חודשי מלאי יעד, כדי לצרף לאותה הזמנה.</p>
-                        <button type="button" onClick={()=>{ setVendor(s.name); setViewMode('suppliers'); }} className={`text-xs font-semibold underline ${isDarkMode?'text-blue-300':'text-blue-700'}`}>פתח את עמוד הספק עם הכמויות</button>
                       </div>
                     )}
                   </li>
@@ -5501,10 +5536,11 @@ const renderProductRow = (p) => {
               })}
             </ul>
           )}
+          {makeN > 0 && <button type="button" onClick={()=>{ setVendor(OWN_MADE); setViewMode('suppliers'); }} className={`w-full text-right px-5 py-2.5 border-t text-xs ${isDarkMode?'border-slate-700 text-violet-300':'border-slate-100 text-violet-700'} hover:underline`}>ועוד {makeN} מוצרים לייצור עצמי — לרשימת הייצור ←</button>}
         </div>
 
-        <div className={`${box} p-5`}>
-          <p className={`font-bold ${strong}`}>כמה כסף ייצא לספקים — 6 חודשים קדימה</p>
+        <details className={`${box} p-5 group`}>
+          <summary className={`cursor-pointer list-none flex items-center gap-2 font-bold ${strong}`}><ChevronDown className={`w-4 h-4 transition-transform group-open:rotate-180 ${muted}`}/>כמה כסף ייצא לספקים — 6 חודשים קדימה <span className={`text-xs font-normal ${muted}`}>{formatShort(total)}</span></summary>
           <p className={`text-xs mt-0.5 mb-3 ${muted}`}>הזמנות פתוחות לפי תאריך האספקה, והזמנות מומלצות לפי מועד ההזמנה (חוזר כל {monthsToStock} חודשי מלאי יעד). בשקלים, לפי השערים בהגדרות. הערכה לתכנון. סה״כ: <b className={strong}>{formatShort(total)}</b></p>
           <div style={{ height: 240 }} dir="ltr">
             <ResponsiveContainer width="100%" height="100%">
@@ -5538,7 +5574,7 @@ const renderProductRow = (p) => {
               {supsInCash.length > 20 && <p className={`text-[11px] mt-1 ${muted}`}>ועוד {supsInCash.length - 20} ספקים</p>}
             </div>
           )}
-        </div>
+        </details>
       </div>
     );
   };
