@@ -22,9 +22,9 @@ export const PageHeader = ({ dark, title, hint, children }) => {
     <header className="flex flex-wrap items-center gap-x-3 gap-y-2">
       {(title || hint) && <div className="min-w-0">
         {title && <h1 className={`text-xl font-bold leading-tight ${t.strong}`}>{title}</h1>}
-        {hint && <p className={`text-sm ${title ? 'mt-0.5' : ''} ${t.muted}`}>{hint}</p>}
+        {hint && <p className={`text-sm ${title ? 'mt-0.5' : 'max-sm:hidden'} ${t.muted}`}>{hint}</p>}
       </div>}
-      {children && <div className="mr-auto flex flex-wrap items-center gap-2">{children}</div>}
+      {children && <div className="mr-auto max-sm:mr-0 max-sm:w-full flex flex-wrap items-center gap-2 min-w-0">{children}</div>}
     </header>
   );
 };
@@ -77,7 +77,7 @@ export const Stat = ({ dark, title, value, sub, delta, good, spark, sparkColor, 
 
 // Segmented switch (חודשי / שבועי)
 export const Segmented = ({ dark, options, value, onChange, label, size = 'sm' }) => (
-  <div role="tablist" aria-label={label} className={`inline-flex flex-wrap p-0.5 rounded-lg ${dark ? 'bg-slate-900' : 'bg-slate-100'}`}>
+  <div role="tablist" aria-label={label} className={`inline-flex max-w-full overflow-x-auto [scrollbar-width:none] p-0.5 rounded-lg ${dark ? 'bg-slate-900' : 'bg-slate-100'}`}>
     {options.map(([k, l, n]) => (
       <button key={k} type="button" role="tab" aria-selected={value === k} onClick={() => onChange(k)}
         className={`${size === 'md' ? 'px-3.5 py-1.5 text-sm' : 'px-2.5 py-1 text-xs'} rounded-md font-semibold whitespace-nowrap transition-colors ${value === k ? (dark ? 'bg-slate-700 text-white' : 'bg-white text-slate-900 shadow-sm') : (dark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-800')}`}>
