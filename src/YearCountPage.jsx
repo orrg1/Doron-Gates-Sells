@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import * as XLSX from 'xlsx';
+// Excel library: loaded only when a file is exported/read (keeps the counting screen light on phones)
+const loadXLSX = () => import('xlsx');
 import { ClipboardCheck, Search, ScanLine, Plus, Trash2, RotateCcw, Check, Users, Lock, Unlock, Eye, EyeOff, Upload, Download, Copy,
   BookOpen, AlertTriangle, X, MapPin, Play, Flag, RefreshCw, ListChecks, Loader2 } from 'lucide-react';
 import { supabase } from './cloud.js';
@@ -13,11 +14,17 @@ import { SECOND_WH } from './core/warehouse.js';
 // Everything lives in the server tables count_* (row-level security: full users + the 'yearcount' area).
 
 const readJson = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k) || 'null'); return v ?? d; } catch { return d; } };
-const fmt = (n) => n == null ? '—' : (Math.round(n * 1000) / 1000).toLocaleString('he-IL');
-const ils = (n) => n == null ? '—' : `${n < 0 ? '-' : ''}₪${Math.abs(Math.round(n)).toLocaleString('he-IL')}`;
+// \u200E keeps a minus sign on the left of the number inside the right-to-left page
+const fmt = (n) => n == null ? '—' : `\u200E${(Math.round(n * 1000) / 1000).toLocaleString('he-IL')}`;
+const ils = (n) => n == null ? '—' : `\u200E${n < 0 ? '-' : ''}₪${Math.abs(Math.round(n)).toLocaleString('he-IL')}`;
 const when = (iso) => iso ? new Date(iso).toLocaleString('he-IL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
 const STATUS = { setup: 'בהכנה', counting: 'בספירה', review: 'בבדיקה', closed: 'סגורה' };
-const ZONE_KEY = 'yearCountZone', SESSION_KEY = 'yearCountSession';
+const ZONE_KEY = 'yearCountZone', SESSION_KEY = 'yearCountSession', QUEUE_KEY = 'yearCountQueue', HELP_KEY = 'yearCountHelpSeen';
+// ── counts typed where there is no reception: kept on the phone, sent when the connection is back ──
+// every entry carries its own id (cid), so sending it twice never counts it twice.
+const readQueue = () => readJson(QUEUE_KEY, []);
+const writeQueue = (q) => { try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); } catch { /* full — the entry stays in memory */ } };
+const newCid = () => (crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
 
 async function fetchAll(table, sessionId, cols = '*') {
   const out = [];
@@ -83,11 +90,17 @@ const YearCountPage = ({ isDarkMode: dark, full = true, idbGet = null }) => {
   const [view, setView] = useState('count'); // count | manage | priority | guide
   const session = sessions.find(s => s.id === sid) || null;
 
-  useEffect(() => { supabase.auth.getUser().then(({ data }) => setMe((data?.user?.email || '').toLowerCase())).catch(() => {}); }, []);
+  // the session is read from the phone (works without reception), not asked from the server
+  useEffect(() => { supabase.auth.getSession().then(({ data }) => setMe((data?.session?.user?.email || '').toLowerCase())).catch(() => {}); }, []);
   const loadSessions = useCallback(async () => {
     const { data, error } = await supabase.from('count_sessions').select('*').order('id', { ascending: false });
-    if (error) { setErr(error.message); return []; }
+    if (error) {
+      const cached = readJson('yearCountSessionsCache', null);
+      if (cached) { setSessions(cached); setErr('אין קליטה — מוצגים הנתונים מהכניסה האחרונה. ספירות שנרשמות עכשיו יישלחו כשהקליטה תחזור.'); return cached; }
+      setErr(error.message); return [];
+    }
     setSessions(data || []);
+    try { localStorage.setItem('yearCountSessionsCache', JSON.stringify(data || [])); } catch { /* full */ }
     return data || [];
   }, []);
   useEffect(() => { loadSessions().then(list => { if (!list.find(s => s.id === sid)) { const open = list.find(s => s.status !== 'closed') || list[0]; setSid(open ? open.id : null); } setLoading(false); }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -97,12 +110,26 @@ const YearCountPage = ({ isDarkMode: dark, full = true, idbGet = null }) => {
     if (!id) { setItems([]); setBook({}); setEntries([]); return; }
     try {
       const [its, ens] = await Promise.all([fetchAll('count_items', id), fetchAll('count_entries', id)]);
-      setItems(its); setEntries(ens);
+      setItems(its);
+      const waiting = readQueue().filter(r => r.session_id === id && !ens.some(e => e.cid === r.cid)).map(r => ({ ...r, id: `local-${r.cid}`, pending: true }));
+      setEntries([...ens, ...waiting]);
       const { data: bk } = await supabase.from('count_book').select('k,book,cost,gadish').eq('session_id', id).limit(20000);
       setBook(Object.fromEntries((bk || []).map(b => [b.k, b])));
-    } catch (e) { setErr(e.message || String(e)); }
+      // kept on the phone for a reload without reception
+      try { localStorage.setItem(`yearCountCache:${id}`, JSON.stringify({ items: its, entries: ens, book: bk || [], at: Date.now() })); } catch { /* full — fine */ }
+    } catch (e) {
+      const c = readJson(`yearCountCache:${id}`, null);
+      if (c) {
+        setItems(c.items || []); setBook(Object.fromEntries((c.book || []).map(b => [b.k, b])));
+        const waiting = readQueue().filter(r => r.session_id === id && !(c.entries || []).some(x => x.cid === r.cid)).map(r => ({ ...r, id: `local-${r.cid}`, pending: true }));
+        setEntries([...(c.entries || []), ...waiting]);
+        setErr('אין קליטה — מוצגים הנתונים מהכניסה האחרונה. ספירות שנרשמות עכשיו יישלחו כשהקליטה תחזור.');
+      } else setErr(e.message || String(e));
+    }
   }, []);
   useEffect(() => { loadSession(sid); }, [sid, loadSession]);
+  // connection back → refresh everything (other counters' entries, recounts, approvals)
+  useEffect(() => { const on = () => { loadSessions(); loadSession(sid); }; window.addEventListener('online', on); return () => window.removeEventListener('online', on); }, [sid, loadSession, loadSessions]);
 
   // live: every counter's entries, item changes (recount / approve) and the session itself
   useEffect(() => {
@@ -125,7 +152,46 @@ const YearCountPage = ({ isDarkMode: dark, full = true, idbGet = null }) => {
   }, [sid]);
 
   // local updates right away (realtime brings the same rows again — merged by id / item)
-  const putEntry = useCallback((row) => setEntries(prev => { const i = prev.findIndex(e => e.id === row.id); if (i < 0) return [...prev, row]; const n = prev.slice(); n[i] = { ...n[i], ...row }; return n; }), []);
+  const putEntry = useCallback((row) => setEntries(prev => {
+    // a sent entry replaces its waiting copy (same cid)
+    let base = row.cid && !String(row.id).startsWith('local-') ? prev.filter(e => e.id !== `local-${row.cid}`) : prev;
+    if (row.cid && !String(row.id).startsWith('local-') && base.some(e => e.cid === row.cid && e.id !== row.id && !String(e.id).startsWith('local-'))) return base;
+    const i = base.findIndex(e => e.id === row.id); if (i < 0) return [...base, row]; const n = base.slice(); n[i] = { ...n[i], ...row }; return n;
+  }), []);
+  const [queue, setQueue] = useState(readQueue);
+  const [online, setOnline] = useState(() => navigator.onLine !== false);
+  const flushing = useRef(false);
+  const flush = useCallback(async () => {
+    if (flushing.current) return;
+    const q = readQueue(); if (!q.length) { setQueue([]); return; }
+    flushing.current = true;
+    try {
+      for (const row of q) {
+        const { data, error } = await supabase.from('count_entries').upsert(row, { onConflict: 'cid', ignoreDuplicates: true }).select('*');
+        if (error) {
+          // no connection → try again later; a real refusal (permission, closed count) → drop it and say so
+          if (/fetch|network|Failed|timeout|offline/i.test(error.message || '') || navigator.onLine === false) break;
+          setErr(`רישום לא נשמר (${row.k}): ${error.message}`);
+        } else if (data?.[0]) putEntry(data[0]);
+        else setEntries(prev => prev.map(e => e.id === `local-${row.cid}` ? { ...e, pending: false } : e)); // already there
+        const left = readQueue().filter(x => x.cid !== row.cid); writeQueue(left); setQueue(left);
+      }
+    } catch (e) { console.warn('count queue', e); /* offline — next round */ }
+    flushing.current = false;
+  }, [putEntry]);
+  const enqueue = useCallback((row) => {
+    const full = { ...row, cid: newCid() };
+    const q = [...readQueue(), full]; writeQueue(q); setQueue(q);
+    putEntry({ ...full, id: `local-${full.cid}`, at: new Date().toISOString(), pending: true });
+    flush();
+  }, [flush, putEntry]);
+  useEffect(() => {
+    const on = () => { setOnline(true); flush(); }, off = () => setOnline(false);
+    window.addEventListener('online', on); window.addEventListener('offline', off);
+    const t = setInterval(() => { if (readQueue().length) flush(); }, 15000);
+    flush();
+    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); clearInterval(t); };
+  }, [flush]);
   const putItems = useCallback((list) => setItems(prev => { const n = prev.slice(); list.forEach(row => { const i = n.findIndex(x => x.k === row.k); if (i < 0) n.push(row); else n[i] = { ...n[i], ...row }; }); return n; }), []);
   const rows = useMemo(() => countRows({ items, book, entries }), [items, book, entries]);
   const card = `rounded-2xl border ${dark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'}`;
@@ -133,7 +199,7 @@ const YearCountPage = ({ isDarkMode: dark, full = true, idbGet = null }) => {
   const btn = `inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold border ${dark ? 'border-slate-600 hover:bg-slate-700 text-slate-200' : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'}`;
   const primary = 'inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50';
   const input = `px-3 py-2 rounded-xl border text-sm ${dark ? 'bg-slate-900 border-slate-600 text-white' : 'bg-white border-slate-300'}`;
-  const ctx = { dark, card, muted, strong, btn, primary, input, me, full, session, rows, items, book, entries, setErr, loadSession, loadSessions, setSid, idbGet, putEntry, putItems };
+  const ctx = { dark, card, muted, strong, btn, primary, input, me, full, session, rows, items, book, entries, setErr, loadSession, loadSessions, setSid, idbGet, putEntry, putItems, enqueue, queue, online, flush };
 
   const tabs = [['count', 'ספירה', ClipboardCheck], ...(full ? [['manage', 'ניהול ובקרה', ListChecks], ['priority', 'פריוריטי', Upload]] : []), ['guide', 'הדרכה', BookOpen]];
   return (
@@ -224,7 +290,8 @@ const NewSession = ({ card, strong, muted, input, primary, btn, setErr, loadSess
 };
 
 // ── the counter's screen (phone first) ──
-const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, session, rows, entries, setErr, putEntry, putItems }) => {
+const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, session, rows, entries, setErr, putEntry, putItems, enqueue, queue = [], online = true, flush }) => {
+  const [helpSeen, setHelpSeen] = useState(() => !!localStorage.getItem(HELP_KEY));
   const zones = session.zones || [];
   const [zone, setZone] = useState(() => localStorage.getItem(ZONE_KEY) || '');
   useEffect(() => {
@@ -252,6 +319,23 @@ const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, ses
   const zoneDone = zones.find(z => z.id === zone)?.done;
   return (
     <div className="space-y-4">
+      {/* first visit: three lines on how to count */}
+      {!helpSeen && (
+        <div className={`${card} p-4 text-sm space-y-1.5 ${dark ? 'text-slate-200' : 'text-slate-700'}`}>
+          <div className="flex items-start gap-2"><b className={`flex-1 ${strong}`}>איך סופרים</b><button type="button" aria-label="סגור הסבר" onClick={() => { setHelpSeen(true); try { localStorage.setItem(HELP_KEY, '1'); } catch { /* ok */ } }} className={`p-1 rounded ${dark ? 'hover:bg-slate-700' : 'hover:bg-slate-100'}`}><X className="w-4 h-4" /></button></div>
+          <p>1. <b>מחפשים</b> מוצר לפי שם או מק״ט, או <b>סורקים</b> ברקוד (במוצרי בנינקה הברקוד הוא המק״ט).</p>
+          <p>2. <b>מקלידים כמה יש</b> ולוחצים שמור. אותו מוצר בשני מקומות? רושמים כל מקום בנפרד — זה מתחבר לבד.</p>
+          <p>3. <b>סופרים בגדיש?</b> בוחרים "גדיש" למעלה (פעם אחת). אין קליטה? ממשיכים לרשום — זה נשלח לבד כשהקליטה חוזרת.</p>
+        </div>
+      )}
+      {/* entries waiting on this phone for a connection */}
+      {(queue.length > 0 || !online) && (
+        <div role="status" className={`p-3 rounded-xl border text-sm flex items-center gap-2 ${queue.length ? (dark ? 'bg-amber-500/10 border-amber-500/40 text-amber-200' : 'bg-amber-50 border-amber-300 text-amber-900') : (dark ? 'bg-slate-800 border-slate-600 text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-600')}`}>
+          <Loader2 className={`w-4 h-4 shrink-0 ${queue.length && online ? 'animate-spin' : ''}`} />
+          <span className="flex-1">{!online ? 'אין קליטה — ממשיכים לרשום, הכל נשמר בטלפון.' : ''} {queue.length ? `ממתינים לשליחה: ${queue.length}` : ''}</span>
+          {queue.length > 0 && online && <button type="button" onClick={flush} className="text-xs font-bold underline">שלח עכשיו</button>}
+        </div>
+      )}
       {!counting && <div className={`${card} p-4 text-sm flex items-center gap-2 ${dark ? 'text-amber-300' : 'text-amber-800'}`}><Lock className="w-4 h-4" />{session.status === 'setup' ? 'הספירה עוד לא התחילה — המנהל יפתח אותה.' : 'הספירה הסתיימה — אי אפשר להוסיף ספירות.'}</div>}
       <div className={`${card} p-4 space-y-3`}>
         <div className="flex flex-wrap items-center gap-2">
@@ -286,7 +370,7 @@ const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, ses
             {counting && <button type="button" className={btn} onClick={() => setAdding(true)}><Plus className="w-4 h-4" />הוספת פריט שלא ברשימה</button>}
           </div>
         )}
-        {pick && <EntryForm key={pick.k} item={pick} zone={zone} zoneName={zoneName} {...{ dark, muted, strong, btn, primary, input, counting, blindForMe, entries, me, setErr, putEntry }}
+        {pick && <EntryForm key={pick.k} item={pick} zone={zone} zoneName={zoneName} {...{ dark, muted, strong, btn, primary, input, counting, blindForMe, entries, me, setErr, putEntry, enqueue }}
           onDone={() => { setPick(null); setQ(''); }} onCancel={() => setPick(null)} />}
         {adding && <AddItem {...{ dark, muted, btn, primary, input, session, me, setErr }} initial={q} onDone={(it) => { setAdding(false); if (it) { putItems([it]); setPick({ ...it, counted: null }); } }} />}
       </div>
@@ -309,8 +393,8 @@ const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, ses
               const r = rows.find(x => x.k === e.k);
               return (
                 <li key={e.id} className="py-2 flex items-center gap-2 text-sm">
-                  <span className="flex-1 min-w-0"><b className={strong}>{fmt(e.qty)}</b> · {r?.n || e.k} <span className={`text-xs ${muted}`}>{e.k} · {zoneName(e.zone)} · {when(e.at)}{e.round === 2 ? ' · חוזרת' : ''}{e.note ? ` · ${e.note}` : ''}</span></span>
-                  {counting && <button type="button" aria-label="מחיקת הספירה" title="מחיקה (נשמר בהיסטוריה)" onClick={async () => { if (!window.confirm?.('למחוק את הספירה הזו?')) return; const { error } = await supabase.from('count_entries').update({ deleted: true }).eq('id', e.id); if (error) setErr(error.message); else putEntry({ ...e, deleted: true }); }} className={`p-2 rounded-lg ${muted} hover:text-red-600`}><Trash2 className="w-4 h-4" /></button>}
+                  <span className="flex-1 min-w-0"><b className={strong}>{fmt(e.qty)}</b> · {r?.n || e.k} <span className={`text-xs ${muted}`}>{e.k} · {zoneName(e.zone)} · {when(e.at)}{e.round === 2 ? ' · חוזרת' : ''}{e.note ? ` · ${e.note}` : ''}{e.pending ? <b className="text-amber-600"> · ממתין לשליחה</b> : null}</span></span>
+                  {counting && <button type="button" aria-label="מחיקת הספירה" title="מחיקה (נשמר בהיסטוריה)" onClick={async () => { if (!window.confirm?.('למחוק את הספירה הזו?')) return; if (e.pending) { const left = readQueue().filter(x => x.cid !== e.cid); writeQueue(left); putEntry({ ...e, deleted: true }); return; } const { error } = await supabase.from('count_entries').update({ deleted: true }).eq('id', e.id); if (error) setErr(error.message); else putEntry({ ...e, deleted: true }); }} className={`p-2 rounded-lg ${muted} hover:text-red-600`}><Trash2 className="w-4 h-4" /></button>}
                 </li>
               );
             })}
@@ -322,7 +406,7 @@ const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, ses
   );
 };
 
-const EntryForm = ({ item, zone, zoneName, dark, muted, strong, btn, primary, input, counting, blindForMe, entries, me, setErr, putEntry, onDone, onCancel }) => {
+const EntryForm = ({ item, zone, zoneName, dark, muted, strong, btn, primary, input, counting, blindForMe, entries, me, setErr, putEntry, enqueue, onDone, onCancel }) => {
   const [qty, setQty] = useState('');
   const [packs, setPacks] = useState('');
   const [note, setNote] = useState('');
@@ -335,11 +419,8 @@ const EntryForm = ({ item, zone, zoneName, dark, muted, strong, btn, primary, in
   const ok = counting && (qty !== '' || packs !== '') && total >= 0 && zone;
   const save = async (ev) => {
     ev.preventDefault(); if (!ok || busy) return;
-    setBusy(true);
-    const { data, error } = await supabase.from('count_entries').insert({ session_id: item.session_id, k: item.k, zone, qty: total, round, by: me, note: note.trim() || null }).select('*').single();
-    setBusy(false);
-    if (error) { setErr(error.message); return; }
-    if (data) putEntry(data);
+    // saved on the phone first, then sent (works without reception)
+    enqueue({ session_id: item.session_id, k: item.k, zone, qty: total, round, by: me, note: note.trim() || null });
     onDone();
   };
   return (
@@ -418,7 +499,11 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
   const counted = rows.filter(r => r.counted != null);
   const withDiff = counted.filter(r => r.diff);
   const suggest = rows.filter(r => !r.recount && needsRecount(r, st));
-  const plus = withDiff.reduce((a, r) => a + (r.value > 0 ? r.value : 0), 0), minus = withDiff.reduce((a, r) => a + (r.value < 0 ? r.value : 0), 0);
+  // items that were below zero in the system: their difference fixes a recording gap, not a real gain — shown apart
+  const isNeg = (r) => (r.book != null && r.book < 0) || (r.flags || []).includes('neg');
+  const real = withDiff.filter(r => !isNeg(r)), negDiff = withDiff.filter(isNeg);
+  const plus = real.reduce((a, r) => a + (r.value > 0 ? r.value : 0), 0), minus = real.reduce((a, r) => a + (r.value < 0 ? r.value : 0), 0);
+  const negFix = negDiff.reduce((a, r) => a + (r.value || 0), 0), negAll = rows.filter(isNeg).length;
   const zones = session.zones || [];
   const live = entries.filter(e => !e.deleted);
   const byZone = {}, byWho = {};
@@ -427,6 +512,7 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
   const shown = useMemo(() => {
     let list = rows;
     if (filter === 'diff') list = list.filter(r => r.diff);
+    else if (filter === 'neg') list = list.filter(isNeg);
     else if (filter === 'uncounted') list = list.filter(r => r.counted == null);
     else if (filter === 'recount') list = list.filter(r => r.recount && !r.approved);
     else if (filter === 'suggest') list = list.filter(r => !r.recount && needsRecount(r, st));
@@ -435,7 +521,8 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
     if (q.trim()) { const m = itemMatcher(q); list = list.filter(m); }
     return [...list].sort((a, b) => Math.abs(b.value || 0) - Math.abs(a.value || 0) || Math.abs(b.diff || 0) - Math.abs(a.diff || 0));
   }, [rows, filter, q, st]);
-  const exportReport = () => {
+  const exportReport = async () => {
+    const XLSX = await loadXLSX();
     const aoa = [['מק"ט', 'תיאור', 'לפי המערכת', 'נספר', 'הפרש', 'שווי הפרש ₪', 'עלות ליחידה ₪', 'ספירה', 'מאושר', 'סופרים', 'סימונים']];
     rows.forEach(r => aoa.push([r.k, r.n, r.book, r.counted, r.diff, r.value, r.cost, r.round === 2 ? 'חוזרת' : r.round ? 'ראשונה' : '', r.approved ? 'כן' : '', (r.by || []).join(', '), (r.flags || []).join(',')]));
     const wb = XLSX.utils.book_new(); const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!views'] = [{ RTL: true }];
@@ -458,7 +545,7 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
     closed: <button type="button" className={btn} onClick={() => upd({ status: 'review', closed_at: null })}><Unlock className="w-4 h-4" />פתח מחדש</button>,
   };
   const F = [['diff', `עם הפרש (${withDiff.length})`], ['suggest', `מומלץ לספור שוב (${suggest.length})`], ['recount', `בספירה חוזרת (${rows.filter(r => r.recount && !r.approved).length})`],
-    ['uncounted', `לא נספרו (${rows.length - counted.length})`], ['added', `נוספו בספירה (${rows.filter(r => (r.flags || []).includes('added')).length})`], ['approved', `מאושרים (${rows.filter(r => r.approved).length})`], ['all', `הכל (${rows.length})`]];
+    ['neg', `היו במינוס (${negAll})`], ['uncounted', `לא נספרו (${rows.length - counted.length})`], ['added', `נוספו בספירה (${rows.filter(r => (r.flags || []).includes('added')).length})`], ['approved', `מאושרים (${rows.filter(r => r.approved).length})`], ['all', `הכל (${rows.length})`]];
   return (
     <div className="space-y-4">
       <div className={`${card} p-4 flex flex-wrap gap-3 items-center`}>
@@ -469,10 +556,11 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
         {session.freeze_at && <span className={`text-xs ${muted}`}>התחלת ספירה: {when(session.freeze_at)}</span>}
       </div>
 
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
         {[['נספרו', `${counted.length.toLocaleString()} / ${rows.length.toLocaleString()}`, `${rows.length ? Math.round(counted.length / rows.length * 100) : 0}%`],
           ['עם הפרש', withDiff.length.toLocaleString(), `${suggest.length} מומלצים לספירה חוזרת`],
-          ['עודף שנמצא', ils(plus), 'לפי עלות'], ['חוסר שנמצא', ils(minus), 'לפי עלות'],
+          ['עודף שנמצא', ils(plus), 'לפי עלות · בלי פריטים שהיו במינוס'], ['חוסר שנמצא', ils(minus), 'לפי עלות · בלי פריטים שהיו במינוס'],
+          ['תיקוני מינוס', ils(negFix), `${negDiff.length} מתוך ${negAll} פריטים שהיו במינוס במערכת`],
           ['רישומים', live.length.toLocaleString(), lastAt ? `אחרון ${when(lastAt)}` : '']].map(([t, v, s]) => (
           <div key={t} className={`${card} p-4`}><p className={`text-xs ${muted}`}>{t}</p><p className={`text-xl font-bold ${strong}`}>{v}</p><p className={`text-[11px] ${muted}`}>{s}</p></div>
         ))}
@@ -564,6 +652,7 @@ const callSync = async (body) => {
 };
 const readTable = async (file) => {
   if (/\.(csv|txt|tsv)$/i.test(file.name)) return rowsFromText(await file.text());
+  const XLSX = await loadXLSX();
   const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
   return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: '', raw: false }).map(r => r.map(c => String(c ?? '').trim()));
 };
@@ -663,7 +752,8 @@ const PriorityLink = ({ dark, card, muted, strong, btn, primary, input, me, sess
     const txt = paste.lines.map(l => l.qty == null ? '' : String(l.qty)).join('\n');
     try { await navigator.clipboard.writeText(txt); setCopied(true); setTimeout(() => setCopied(false), 2500); } catch { setErr('ההעתקה נחסמה בדפדפן — השתמשו בקובץ ה-Excel'); }
   };
-  const download = () => {
+  const download = async () => {
+    const XLSX = await loadXLSX();
     const aoa = [['שורה', 'מק"ט', 'תיאור', 'לפי פריוריטי', 'כמות שנספרה', 'הערה']];
     paste.lines.forEach(l => aoa.push([l.i, l.k, l.name, l.book, l.qty, l.status === 'uncounted' ? 'לא נספר' : l.status === 'dup' ? 'מופיע שוב — הכמות בשורה הראשונה' : l.status === 'unknown' ? 'לא ברשימת הספירה' : '']));
     const wb = XLSX.utils.book_new();

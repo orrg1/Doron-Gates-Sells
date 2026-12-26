@@ -1,5 +1,7 @@
-import React, { useEffect, useState } from 'react';
-import App from './App.jsx';
+import React, { Suspense, useEffect, useState } from 'react';
+// the full site loads only after sign-in; someone who only counts gets just the counting screen
+const App = React.lazy(() => import('./App.jsx'));
+const CountOnly = React.lazy(() => import('./CountOnly.jsx'));
 import { supabase, hydrate, subscribeStatus, flushAll, stopSync, AREA_LABEL } from './cloud.js';
 
 // Sign-in with Google → check the email is allowed → pull the server data into
@@ -163,8 +165,19 @@ export default function AuthGate() {
       const em = (session.user?.email || '').toLowerCase();
       setEmail(em);
       try {
-        const { data, error: e } = await supabase.from('allowed_users').select('role,areas').eq('email', em).maybeSingle();
+        let { data, error: e } = await supabase.from('allowed_users').select('role,areas').eq('email', em).maybeSingle();
+        // no reception: open with the access known from the last visit (the counting screen keeps working offline)
+        if (e && (navigator.onLine === false || /fetch|network|Failed/i.test(e.message || ''))) {
+          let cached = null; try { cached = JSON.parse(localStorage.getItem(`authAccess:${em}`) || 'null'); } catch { cached = null; }
+          if (cached) {
+            setIsAdmin(cached.role === 'admin');
+            const lim = cached.role !== 'admin' && Array.isArray(cached.areas) && cached.areas.length > 0;
+            setAccess(lim ? { full: false, areas: cached.areas } : { full: true, areas: [] });
+            setPhase('ready'); return;
+          }
+        }
         if (e) throw e;
+        try { if (data) localStorage.setItem(`authAccess:${em}`, JSON.stringify({ role: data.role, areas: data.areas })); } catch { /* best-effort */ }
         if (!data) { setPhase('denied'); return; }
         setIsAdmin(data.role === 'admin');
         const limited = data.role !== 'admin' && Array.isArray(data.areas) && data.areas.length > 0;
@@ -189,7 +202,11 @@ export default function AuthGate() {
     await flushAll(); stopSync(); await supabase.auth.signOut(); window.location.reload();
   };
 
-  if (phase === 'ready') return (<><App access={access} /><CloudBadge email={email} isAdmin={isAdmin} access={access} onSignOut={signOut} />{access.full && <NewDataNotice />}</>);
+  if (phase === 'ready') {
+    const countOnly = !access.full && access.areas.length === 1 && access.areas[0] === 'yearcount';
+    const loading = <Shell><p className="font-semibold">טוען…</p><div className="mt-4 h-1.5 rounded-full bg-slate-200 overflow-hidden"><div className="h-full w-1/3 bg-blue-600 animate-pulse rounded-full" /></div></Shell>;
+    return (<><Suspense fallback={loading}>{countOnly ? <CountOnly /> : <App access={access} />}</Suspense><CloudBadge email={email} isAdmin={isAdmin} access={access} onSignOut={signOut} />{access.full && <NewDataNotice />}</>);
+  }
 
   if (phase === 'checking' || phase === 'hydrating') return (
     <Shell>
