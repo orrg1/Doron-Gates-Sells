@@ -4,6 +4,7 @@ import { buildDigest, moveNoteText } from './core/digest.js';
 import { aiToolDeclarations, runAiTool, AI_SYSTEM_PROMPT } from './core/aiTools.js';
 import { installResizableColumns } from './resizableColumns.js';
 import { installMobileTables } from './mobileTables.js';
+import { installTapTips } from './tapTips.js';
 import ClothingPage from './ClothingPage.jsx';
 import GadishPage from './GadishPage.jsx';
 import SyncCenter, { usePrioritySync, SyncBanner } from './SyncCenter.jsx';
@@ -8608,8 +8609,9 @@ const App = ({ access = { full: true, areas: [] } }) => {
   const setCustCardId = useCallback((id, tab = 'summary') => { setCustCardTab(typeof tab === 'string' ? tab : 'summary'); setCustCardIdRaw(id); }, []);
   const [procFocusReq, setProcFocusReq] = useState(null); // {view, ship?|sup?|po?,k?, ts} — open one thing in procurement
   const [backToOverview, setBackToOverview] = useState(false); // came here from the overview's task list
-  // phone bottom bar: while a year count is open (counting / review) "ספירה" opens it; otherwise the spot count
+  // phone bottom bar: while a year count is open (counting / review) "ספירה" opens it; otherwise the daily warehouses screen (spot count stays under "עוד")
   const [yearCountLive, setYearCountLive] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   useEffect(() => {
     let alive = true;
     supabase.from('count_sessions').select('id').in('status', ['counting', 'review']).limit(1)
@@ -8800,6 +8802,13 @@ const App = ({ access = { full: true, areas: [] } }) => {
   const [visibleColumns, setVisibleColumns] = useState({ date:true, sku:true, description:true, quantity:true, total:true });
 
   const [availableDates, setAvailableDates] = useState([]);
+  // header: the date filter / "current month not final" only where they change the screen; "data as of" = last sales date
+  const datesMatter = !['overview','warehouses','stockcount','yearcount','clothing'].includes(activeTab);
+  const dataAsOf = useMemo(() => {
+    const today = new Date().toISOString().slice(0, 10); let last = '';
+    for (const l of procSalesLinesRaw) if (l.d && l.d <= today && l.d > last) last = l.d;
+    const m = last.match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1].slice(2)}` : '';
+  }, [procSalesLinesRaw]);
   const [dateFilter, setDateFilter] = useState({ start:'', end:'' });
   // Free period comparison — compare any two custom date ranges side by side,
   // independent of the YoY/quarterly views (which compare fixed calendar periods).
@@ -8850,6 +8859,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
   useEffect(() => { try { document.documentElement.dataset.theme = isDarkMode ? 'dark' : 'light'; } catch { /* cosmetic */ } }, [isDarkMode]);
   useEffect(() => installResizableColumns(), []); // drag column edges in every table
   useEffect(() => installMobileTables(), []); // phones: wide tables become cards
+  useEffect(() => installTapTips(), []); // phones: tap an explanation (title) to read it
 
   // Excel library is bundled (imported at the top) — nothing to load from outside
   useEffect(() => {
@@ -9933,9 +9943,24 @@ const App = ({ access = { full: true, areas: [] } }) => {
         <ChatWindow isOpen={chatOpen} onClose={()=>setChatOpen(false)} onSend={sendChat} messages={chatMessages} thinking={chatThinking} status={chatStatus} isDarkMode={isDarkMode}/>
       </div>
 
+      {/* Phone search: the same global search, full width over the header */}
+      {full && mobileSearchOpen && (
+        <div className="md:hidden fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label="חיפוש">
+          <div className="absolute inset-0 bg-black/40" onClick={()=>setMobileSearchOpen(false)}/>
+          <div className={`relative p-3 pt-[max(12px,env(safe-area-inset-top))] flex items-start gap-2 shadow-xl ${isDarkMode?'bg-slate-900':'bg-white'}`}>
+            <div className="flex-1 min-w-0" data-global-search>
+              <React.Suspense fallback={null}><GlobalSearch isDarkMode={isDarkMode} salesLines={procSalesLines} customers={priorityCustomers} idbGet={idbGet}
+                onProduct={(sku)=>{ setMobileSearchOpen(false); jumpToProcurement(sku); }} onCustomer={(id)=>{ setMobileSearchOpen(false); setCustCardId(id); }}
+                onProc={(view, id)=>{ setMobileSearchOpen(false); if (view==='suppliers') jumpToVendor(id); else { setProcView(view); setActiveTab('procurement'); } }}/></React.Suspense>
+            </div>
+            <button type="button" onClick={()=>setMobileSearchOpen(false)} aria-label="סגור חיפוש" className={`p-2.5 rounded-xl ${isDarkMode?'text-slate-300 bg-slate-800':'text-slate-600 bg-slate-100'}`}><X className="w-4 h-4"/></button>
+          </div>
+        </div>
+      )}
+
       {/* Phone bottom navigation — the main screens one tap away; "עוד" opens the full menu */}
       <nav aria-label="ניווט ראשי" className={`md:hidden fixed bottom-0 inset-x-0 z-30 border-t flex items-stretch justify-around pb-[env(safe-area-inset-bottom)] ${isDarkMode?'bg-slate-900 border-slate-800':'bg-white border-slate-200'}`}>
-        {(full ? [['overview','סקירה'],['sales','מכירות'],['customers','לקוחות'],['procurement','רכש'],[yearCountLive ? 'yearcount' : 'stockcount','ספירה']] : navItems.map(n => [n.id, n.label])).map(([id,short])=>{
+        {(full ? [['overview','סקירה'],['sales','מכירות'],['customers','לקוחות'],['procurement','רכש'],yearCountLive ? ['yearcount','ספירה'] : ['warehouses','מחסנים']] : navItems.map(n => [n.id, n.label])).map(([id,short])=>{
           const item = navItems.find(n=>n.id===id); if (!item) return null; const on = activeTab===id;
           return (
             <button key={id} type="button" aria-current={on?'page':undefined} onClick={()=>{setActiveTab(id);resetFilters();setBackToOverview(false);}}
@@ -10004,9 +10029,14 @@ const App = ({ access = { full: true, areas: [] } }) => {
               className={`md:hidden p-2 -mr-2 rounded-xl ${isDarkMode?'text-slate-200 hover:bg-slate-800':'text-slate-700 hover:bg-slate-100'}`}>
               <Menu className="w-6 h-6"/>
             </button>
-            <h1 className={`text-lg font-bold ${isDarkMode?'text-white':'text-slate-800'}`}>
-              {navItems.find(n=>n.id===activeTab)?.label}
-            </h1>
+            <div className="min-w-0 leading-tight">
+              <h1 className={`text-lg font-bold ${isDarkMode?'text-white':'text-slate-800'}`}>
+                {navItems.find(n=>n.id===activeTab)?.label}
+              </h1>
+              {full && dataAsOf && !['yearcount','stockcount','clothing'].includes(activeTab) && (
+                <p className={`text-[11px] ${isDarkMode?'text-slate-500':'text-slate-400'}`} title="החשבונית האחרונה שנמשכה מפריוריטי">נתונים עד {dataAsOf}</p>
+              )}
+            </div>
             {activeTab!=='overview'&&activeTab!=='summary'&&activeFileNames.length>0 && (
               <div className="flex items-center gap-1.5">
                 {activeFileNames.slice(0,2).map((n,i)=>(
@@ -10025,15 +10055,18 @@ const App = ({ access = { full: true, areas: [] } }) => {
                 onProduct={(sku)=>jumpToProcurement(sku)} onCustomer={setCustCardId}
                 onProc={(view, id)=>{ if (view==='suppliers') jumpToVendor(id); else { setProcView(view); setActiveTab('procurement'); } }}/></React.Suspense>
             </div>}
-            {/* Quick date filters (the overview and stock count use their own fixed periods) */}
-            {full && availableDates.length>0 && activeTab!=='overview' && activeTab!=='warehouses' && activeTab!=='stockcount' && activeTab!=='yearcount' && activeTab!=='clothing' && (
+            {/* Phone: search opens over the header */}
+            {full && <button type="button" onClick={()=>setMobileSearchOpen(true)} aria-label="חיפוש מוצר, לקוח או ספק"
+              className={`md:hidden p-2.5 rounded-xl ${isDarkMode?'bg-slate-800 text-slate-300':'bg-slate-100 text-slate-600'}`}><Search className="w-4 h-4"/></button>}
+            {/* Quick date filters — only on screens the dates change (the overview and the counts use their own periods) */}
+            {full && availableDates.length>0 && datesMatter && (
               <div className={`hidden xl:flex items-center p-1 rounded-lg border gap-0.5 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-slate-100 border-slate-200'}`}>
                 {[[3,'3 חודשים'],['year','השנה'],[null,'הכל']].map(([f,l])=>(
                   <button key={l} onClick={()=>setQuickDate(f)} className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${isDarkMode?'text-slate-400 hover:bg-slate-700 hover:text-white':'text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-sm'}`}>{l}</button>
                 ))}
               </div>
             )}
-            {full && <button onClick={()=>setExcludeCurrentMonth(p=>!p)}
+            {full && datesMatter && <button onClick={()=>setExcludeCurrentMonth(p=>!p)}
               title="חלק מהלקוחות מתחייבים רק בסוף/תחילת חודש, אז החודש הנוכחי בדרך כלל חסר. כשמופעל, האפליקציה מתעלמת מהחודש האחרון בחישובי ממוצע/מגמה/תחזית/נטישה (אבל עדיין מציגה אותו בטבלאות וגרפים)."
               className={`flex items-center gap-2 px-2.5 sm:px-3 py-2 rounded-xl text-xs font-medium border transition-colors ${excludeCurrentMonth?(isDarkMode?'bg-orange-500/10 border-orange-500/30 text-orange-300':'bg-orange-50 border-orange-200 text-orange-700'):(isDarkMode?'border-slate-700 text-slate-500 hover:text-slate-300':'border-slate-200 text-slate-400 hover:text-slate-600')}`}>
               <Calendar className="w-3.5 h-3.5 shrink-0"/>
