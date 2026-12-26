@@ -78,6 +78,17 @@ async function tripAuthBreaker(msg: string, where: string) {
   const v = { at: new Date().toISOString(), until: new Date(Date.now() + AUTH_PAUSE_H * 3600_000).toISOString(), msg: String(msg).slice(0, 200), where };
   authBlockCache = v;
   await writeState({ priorityAuthBlocked: v }).catch(() => {});
+  // tell someone right away — the next run would only be skipped quietly
+  try {
+    const until = new Date(v.until).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem' });
+    await sendMail('פריוריטי סירב להתחברות — הסנכרונים הושהו',
+      `<div dir="rtl" style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6">
+      <h2 style="color:#C8322B;margin:0 0 8px">פריוריטי סירב להתחברות של משתמש ה-API</h2>
+      <p>ההודעה מפריוריטי: <b>${String(v.msg).replace(/[<>&]/g, '')}</b></p>
+      <p>כדי שהמשתמש לא יינעל מניסיונות חוזרים, האתר לא פונה לפריוריטי עד ${until}.</p>
+      <p>מה לעשות: לבדוק בפריוריטי שהמשתמש בתוקף ולא נעול (או להאריך תוקף / לשחרר נעילה), ואז במרכז הסנכרון באתר ללחוץ "המשתמש תקין — חדש פניות לפריוריטי".</p>
+      <p><a href="${SITE_URL}">פתח את האתר</a></p></div>`);
+  } catch { /* best-effort */ }
 }
 async function priorityGet(path: string) {
   const blk = await authBlocked();
@@ -686,6 +697,7 @@ async function sendMorning(by: string, force = false) {
   await writeState({ whGadishBring: { at: new Date().toISOString(), items: gadish } });
   const late: any[] = m.lateShips || [];
   const tasks: any[] = m.tasks || [];
+  const status = await systemStatus();
   const holdN = tasks.filter((t: any) => t.kind === 'hold').length, collectN = tasks.filter((t: any) => t.kind === 'collect').length;
   if (m.current.length || m.resolved.length || gadish.length || late.length || tasks.length) {
     const newCount = m.current.filter((x: any) => x.isNew).length;
@@ -693,10 +705,55 @@ async function sendMorning(by: string, force = false) {
     const subject = m.current.length || gadish.length || late.length || tasks.length
       ? `תזכורת בוקר: ${parts.join(' · ') || `${tasks.length} משימות להיום`}${newCount ? ` (${newCount} חדשים)` : ''}`
       : `תזכורת בוקר: כל המוצרים טופלו (${m.resolved.length})`;
-    sent = await sendMail(subject, renderMorningHtml(m, [], { siteUrl: SITE_URL, gadish }));
+    sent = await sendMail(subject, renderMorningHtml(m, [], { siteUrl: SITE_URL, gadish, status }));
+  } else if (status.warn.length) {
+    sent = await sendMail(`מצב המערכת: ${status.warn[0]}`, renderMorningHtml(m, [], { siteUrl: SITE_URL, gadish, status }));
   }
   await writeState({ alertsMorning: { ...m.nextState, lastSent: today, lastAt: new Date().toISOString(), by, count: m.current.length } });
   return { sent: !!sent, current: m.current.length, buy: m.buy.length, suppliers: m.bySupplier.length, make: m.make.length, resolved: m.resolved.length, snoozed: m.snoozedCount };
+}
+
+// one line about the system's health for the morning email (+ warnings that are worth an email on their own)
+async function systemStatus() {
+  const st = await readState(['prioritySyncStatus', 'priorityApiExpiry', 'priorityAuthBlocked']);
+  const lastOk = st.prioritySyncStatus?.lastOk || null;
+  let quotaPct: number | null = null; try { quotaPct = (await quotaInfo()).pct; } catch { /* leave empty */ }
+  let expiryDays: number | null = null;
+  const exp = st.priorityApiExpiry?.date;
+  if (exp && /^\d{4}-\d{2}-\d{2}$/.test(exp)) expiryDays = Math.round((Date.parse(exp + 'T00:00:00Z') - Date.parse(israelDay() + 'T00:00:00Z')) / 86400000);
+  const warn: string[] = [];
+  if (st.priorityAuthBlocked?.until && Date.parse(st.priorityAuthBlocked.until) > Date.now()) warn.push('פריוריטי סירב להתחברות — הסנכרונים מושהים. לבדוק את משתמש ה-API ולחדש במרכז הסנכרון.');
+  if (expiryDays != null && expiryDays <= 14) warn.push(expiryDays < 0 ? `תוקף משתמש ה-API בפריוריטי פג לפני ${-expiryDays} ימים` : `תוקף משתמש ה-API בפריוריטי נגמר בעוד ${expiryDays} ימים — להאריך בפריוריטי ולעדכן את התאריך במרכז הסנכרון`);
+  if (lastOk && Date.now() - Date.parse(lastOk) > 36 * 3600_000) warn.push('לא היה סנכרון מוצלח יותר מיום וחצי');
+  if (quotaPct != null && quotaPct >= 80) warn.push(`נוצלו ${Math.round(quotaPct)}% ממכסת פריוריטי החודשית`);
+  return { lastOk, quotaPct, expiryDays, warn };
+}
+
+// nightly copy of what people typed by hand (settings, notes, the year count) — kept 30 days in storage
+const BACKUP_TABLES = ['app_state', 'count_sessions', 'count_items', 'count_book', 'count_entries', 'allowed_users'];
+async function backupManual() {
+  const out: Record<string, unknown[]> = {};
+  for (const t of BACKUP_TABLES) {
+    const rows: unknown[] = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb.from(t).select('*').range(from, from + 999);
+      if (error) throw new Error(`${t}: ${error.message}`);
+      rows.push(...(data || []));
+      if (!data || data.length < 1000) break;
+    }
+    out[t] = rows;
+  }
+  const day = israelDay();
+  const body = await gzip(JSON.stringify({ at: new Date().toISOString(), tables: out }));
+  const { error } = await sb.storage.from('datasets').upload(`backups/${day}.json.gz`, body, { upsert: true, contentType: 'application/gzip' });
+  if (error) throw new Error(error.message);
+  const { data: list } = await sb.storage.from('datasets').list('backups', { limit: 200 });
+  const cutoff = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+  const old = (list || []).map((f: any) => f.name).filter((n: string) => /^\d{4}-\d{2}-\d{2}\.json\.gz$/.test(n) && n.slice(0, 10) < cutoff);
+  if (old.length) await sb.storage.from('datasets').remove(old.map((n: string) => `backups/${n}`));
+  const counts = Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.length]));
+  await writeState({ backupLast: { at: new Date().toISOString(), day, bytes: body.length, counts, removed: old.length } });
+  return { day, bytes: body.length, counts, removed: old.length };
 }
 
 // Instant alerts: only what is NEW since the last check is emailed. The very first run only records
@@ -794,6 +851,14 @@ Deno.serve(async (req) => {
       await writeState({ priorityQuotaBlocked: null });
       return json({ ok: true });
     }
+    if (action === 'backup') return json(await backupManual());
+    if (action === 'set-api-expiry') {
+      if (caller === 'scheduler') return json({ error: 'not allowed' }, 403);
+      const d = body.date ? String(body.date) : '';
+      if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) return json({ error: 'bad date' }, 400);
+      await writeState({ priorityApiExpiry: d ? { date: d, by: caller, at: new Date().toISOString() } : null });
+      return json({ ok: true });
+    }
     if (action === 'nightly') {
       const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', hour: '2-digit', hour12: false }).format(new Date()));
       if (hour !== 22 && !body.force) return json({ skipped: `not 22:00 in Israel (now ${hour}:00)` });
@@ -801,6 +866,7 @@ Deno.serve(async (req) => {
       if (recent && recent.length) return json({ skipped: 'nightly job already created' });
       // today's Bank of Israel rates (best-effort; the last good rates stay if it fails)
       try { await refreshRates(); } catch { /* keeps the previous rates */ }
+      try { await backupManual(); } catch (e) { await writeState({ backupLast: { at: new Date().toISOString(), error: String((e as Error)?.message || e).slice(0, 200) } }).catch(() => {}); }
       if (await authBlocked()) { try { await checkStale(); } catch { /* best-effort */ } return json({ skipped: 'Priority login refused — paused (breaker)' }); }
       const q = await quotaInfo();
       // quota ran out this month: nothing is read until the 1st (or until the person resumes in the sync center)

@@ -8,7 +8,7 @@ import { X, Activity, Loader2, AlertTriangle, CheckCircle2, ChevronDown, Clock, 
 import { supabase, flushAll } from './cloud.js';
 import { SYNC_PARTS, QUICK_PARTS, NIGHTLY_PARTS, WEEKLY_PARTS, SYNC_MONTH_OPTIONS, OVERLAP_DAYS } from './core/priorityPull.js';
 
-const STATE_KEYS = ['prioritySyncStatus', 'prioritySyncAlert', 'priorityQuota', 'priorityQuotaBlocked', 'priorityAuthBlocked', 'prioritySyncThrough', 'prioritySyncMonths', 'prioritySyncMonthsDone', 'shipMailCheck', 'shipMailLast', 'alertsEnabled', 'prioritySyncAt'];
+const STATE_KEYS = ['prioritySyncStatus', 'prioritySyncAlert', 'priorityQuota', 'priorityQuotaBlocked', 'priorityAuthBlocked', 'prioritySyncThrough', 'prioritySyncMonths', 'prioritySyncMonthsDone', 'shipMailCheck', 'shipMailLast', 'alertsEnabled', 'prioritySyncAt', 'priorityApiExpiry', 'backupLast'];
 const SOURCE_LABEL = { nightly: 'סנכרון לילי', weekly: 'סנכרון שבועי', manual: 'סנכרון ידני', itemcard: 'כרטיס פריט (מחירים)', ai: 'עוזר AI', site: 'אחר באתר' };
 const PART_LABEL = { ...Object.fromEntries(Object.entries(SYNC_PARTS).map(([k, v]) => [k, v.label])), newCustomers: 'לקוחות חדשים', LOGPART: 'מחירי פריט', CUSTOMERS: 'מחירונים', other: 'אחר' };
 const WINDOWS = [[3, '3 ימים'], [7, 'שבוע'], [30, 'חודש'], [OVERLAP_DAYS, `${OVERLAP_DAYS} יום`], [90, '3 חודשים'], [365, 'שנה'], ['full', 'הכל (לפי ההגדרה)']];
@@ -363,6 +363,30 @@ export default function SyncCenter({ open, onClose, sync, isDarkMode }) {
               {sync.msg && <p className={`text-sm font-semibold ${strong}`}>{sync.msg}</p>}
             </div>
           )}
+
+          {/* API user validity + nightly backup */}
+          {(() => {
+            const exp = sync.state.priorityApiExpiry?.date || '';
+            const days = exp ? Math.round((Date.parse(exp + 'T00:00:00Z') - Date.parse(israelToday() + 'T00:00:00Z')) / 86400000) : null;
+            const bk = sync.state.backupLast;
+            const tone = days == null ? muted : days < 0 ? 'text-red-600 font-bold' : days <= 14 ? 'text-amber-600 font-bold' : muted;
+            return (
+              <div className={`rounded-xl border p-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs ${card}`}>
+                <label className={`flex items-center gap-2 ${muted}`}>תוקף משתמש ה-API בפריוריטי עד
+                  <input type="date" defaultValue={exp} key={exp}
+                    onChange={async (e) => {
+                      const v = e.target.value;
+                      const { error } = await supabase.functions.invoke('priority-sync', { body: { action: 'set-api-expiry', date: v } });
+                      if (error) setNote(`לא נשמר: ${await invokeErr(error)}`); else { setNote(v ? 'התאריך נשמר — תזכורת במייל הבוקר שבועיים לפני' : 'התאריך נמחק'); sync.loadState(); }
+                    }}
+                    className={`px-2 py-1 rounded border text-xs ${isDarkMode ? 'bg-slate-900 border-slate-600 text-slate-100' : 'bg-white border-slate-300'}`} /></label>
+                <span className={tone}>{days == null ? 'לא הוזן — כדאי להזין כדי לקבל תזכורת לפני שפג' : days < 0 ? `פג לפני ${-days} ימים` : `עוד ${days} ימים${days <= 14 ? ' — להאריך בפריוריטי' : ''}`}</span>
+                <span className={`ms-auto ${muted}`} title="כל לילה נשמר עותק של מה שהוזן ידנית באתר (הגדרות, הערות, ספירת מלאי, הרשאות) — 30 יום אחורה">
+                  גיבוי לילי: {bk?.error ? <b className="text-red-600">נכשל ({bk.error})</b> : bk?.at ? new Date(bk.at).toLocaleString('he-IL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'עוד לא רץ'}
+                </span>
+              </div>
+            );
+          })()}
 
           {/* 2. quota */}
           <Section icon={Gauge} title="מכסת שורות קריאה — החודש" isDarkMode={isDarkMode}

@@ -450,7 +450,20 @@ export const pickMorningAlerts = (d, state = {}, snooze = {}, { now = Date.now()
     .sort((a, b) => (b.newCount > 0) - (a.newCount > 0) || a.minCover - b.minCover || b.items.length - a.items.length);
   return { current, buy, make, bySupplier, ownMadeDays, resolved, snoozedCount: snoozed.length, lateShips: d.lateShips || [], tasks, nextState: { items, lastSent: state.lastSent || null, taskKeys: taskList.map(t => t.key) } };
 };
-export const renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
+// system status line for the morning email: { lastOk, quotaPct, expiryDays, warn: [..] }
+export const renderStatusRow = (st) => {
+  if (!st) return '';
+  const fmtD = (iso) => { try { return new Date(iso).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return '—'; } };
+  const bits = [
+    `סנכרון אחרון שהצליח: <b>${st.lastOk ? esc(fmtD(st.lastOk)) : '—'}</b>`,
+    st.quotaPct != null ? `מכסת פריוריטי החודש: <b>${Math.round(st.quotaPct)}%</b>` : '',
+    st.expiryDays != null ? `משתמש ה-API בתוקף עוד <b>${st.expiryDays}</b> ימים` : '',
+  ].filter(Boolean);
+  const warn = (st.warn || []).map(w => `<div style="color:#C8322B;font-weight:bold;margin-top:4px">⚠ ${esc(w)}</div>`).join('');
+  return `<tr><td style="padding:10px 18px;background:${warn ? '#fef2f2' : '#f8fafc'};border-top:1px solid #e2e8f0;font-size:12px;color:#475569">מצב המערכת: ${bits.join(' · ')}${warn}</td></tr>`;
+};
+
+export const renderMorningHtml = (m, ships = [], { siteUrl, gadish = [], status = null }) => {
   const row = (cells) => `<tr>${cells.map(c => `<td align="right" style="padding:6px;border-bottom:1px solid #f1f5f9;font-size:13px;vertical-align:top">${c}</td>`).join('')}</tr>`;
   const head = (cells) => `<tr style="background:#f1f5f9;color:#475569">${cells.map(c => `<th align="right" style="padding:6px;font-size:12px;font-weight:600">${esc(c)}</th>`).join('')}</tr>`;
   const tag = (x) => x.isNew ? '<span style="background:#C8322B;color:#fff;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:bold">חדש</span> '
@@ -494,6 +507,7 @@ export const renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
     <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${head(['ספק', 'חברה / מספר מעקב', 'שלב', 'היה אמור להגיע'])}${m.lateShips.slice(0, 20).map(x => row([`<b>${esc(x.sup || '—')}</b>`, `${esc(x.carrier || '')}<br><span style="font-family:monospace;font-size:12px">${esc(x.track || '')}</span>`, esc(x.status || ''), `<b style="color:#C8322B">${esc(isoToDisplay(x.arr || ''))}</b><br><span style="font-size:11px;color:#64748b">לפני ${x.days} ימים</span>`])).join('')}</table></td></tr>` : ''}
   ${ships.length ? `<tr><td style="padding:14px 18px;border-top:1px solid #e2e8f0"><h2 style="margin:0 0 8px;font-size:15px;color:#0f172a">משלוחים שנדחו (${ships.length})</h2>
     <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${head(['מכולה', 'ספק', 'היה', 'עכשיו', 'דחייה'])}${shipRows.join('')}</table></td></tr>` : ''}
+  ${renderStatusRow(status)}
   <tr><td style="padding:12px 18px;border-top:1px solid #e2e8f0"><a href="${esc(siteUrl)}" style="color:#1F5FBF;font-size:13px">פתח באתר ←</a>
     <span style="color:#94a3b8;font-size:11px"> · מוצר שלא רוצים עליו תזכורת: בכרטיס המוצר באתר — "אל תזכיר לי" או "לפי הזמנה"${m.snoozedCount ? ` · ${m.snoozedCount} מוצרים מושתקים כרגע` : ''}</span></td></tr>
   </table></td></tr></table></body></html>`;

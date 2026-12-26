@@ -8608,6 +8608,14 @@ const App = ({ access = { full: true, areas: [] } }) => {
   const setCustCardId = useCallback((id, tab = 'summary') => { setCustCardTab(typeof tab === 'string' ? tab : 'summary'); setCustCardIdRaw(id); }, []);
   const [procFocusReq, setProcFocusReq] = useState(null); // {view, ship?|sup?|po?,k?, ts} — open one thing in procurement
   const [backToOverview, setBackToOverview] = useState(false); // came here from the overview's task list
+  // phone bottom bar: while a year count is open (counting / review) "ספירה" opens it; otherwise the spot count
+  const [yearCountLive, setYearCountLive] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    supabase.from('count_sessions').select('id').in('status', ['counting', 'review']).limit(1)
+      .then(({ data }) => { if (alive) setYearCountLive(!!(data && data.length)); }, () => {});
+    return () => { alive = false; };
+  }, []);
 
   // customer policy / tags (set in the card) — re-read when the card closes, shown on the lists
   const [custMarksVer, setCustMarksVer] = useState(0);
@@ -9956,7 +9964,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
 
       {/* Phone bottom navigation — the main screens one tap away; "עוד" opens the full menu */}
       <nav aria-label="ניווט ראשי" className={`md:hidden fixed bottom-0 inset-x-0 z-30 border-t flex items-stretch justify-around pb-[env(safe-area-inset-bottom)] ${isDarkMode?'bg-slate-900 border-slate-800':'bg-white border-slate-200'}`}>
-        {(full ? [['overview','סקירה'],['sales','מכירות'],['customers','לקוחות'],['procurement','רכש'],['stockcount','ספירה']] : navItems.map(n => [n.id, n.label])).map(([id,short])=>{
+        {(full ? [['overview','סקירה'],['sales','מכירות'],['customers','לקוחות'],['procurement','רכש'],[yearCountLive ? 'yearcount' : 'stockcount','ספירה']] : navItems.map(n => [n.id, n.label])).map(([id,short])=>{
           const item = navItems.find(n=>n.id===id); if (!item) return null; const on = activeTab===id;
           return (
             <button key={id} type="button" aria-current={on?'page':undefined} onClick={()=>{setActiveTab(id);resetFilters();setBackToOverview(false);}}

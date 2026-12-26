@@ -3177,7 +3177,24 @@ var pickMorningAlerts = (d, state = {}, snooze = {}, { now = Date.now(), ownMade
   const bySupplier = Object.entries(groups).map(([name, items2]) => ({ name, items: items2, newCount: items2.filter((x) => x.isNew).length, minCover: Math.min(...items2.map((x) => x.coverDays ?? 999)) })).sort((a, b) => (b.newCount > 0) - (a.newCount > 0) || a.minCover - b.minCover || b.items.length - a.items.length);
   return { current, buy, make, bySupplier, ownMadeDays, resolved, snoozedCount: snoozed.length, lateShips: d.lateShips || [], tasks, nextState: { items, lastSent: state.lastSent || null, taskKeys: taskList.map((t) => t.key) } };
 };
-var renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
+var renderStatusRow = (st) => {
+  if (!st) return "";
+  const fmtD = (iso2) => {
+    try {
+      return new Date(iso2).toLocaleString("he-IL", { timeZone: "Asia/Jerusalem", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    } catch {
+      return "\u2014";
+    }
+  };
+  const bits = [
+    `\u05E1\u05E0\u05DB\u05E8\u05D5\u05DF \u05D0\u05D7\u05E8\u05D5\u05DF \u05E9\u05D4\u05E6\u05DC\u05D9\u05D7: <b>${st.lastOk ? esc(fmtD(st.lastOk)) : "\u2014"}</b>`,
+    st.quotaPct != null ? `\u05DE\u05DB\u05E1\u05EA \u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9 \u05D4\u05D7\u05D5\u05D3\u05E9: <b>${Math.round(st.quotaPct)}%</b>` : "",
+    st.expiryDays != null ? `\u05DE\u05E9\u05EA\u05DE\u05E9 \u05D4-API \u05D1\u05EA\u05D5\u05E7\u05E3 \u05E2\u05D5\u05D3 <b>${st.expiryDays}</b> \u05D9\u05DE\u05D9\u05DD` : ""
+  ].filter(Boolean);
+  const warn = (st.warn || []).map((w) => `<div style="color:#C8322B;font-weight:bold;margin-top:4px">\u26A0 ${esc(w)}</div>`).join("");
+  return `<tr><td style="padding:10px 18px;background:${warn ? "#fef2f2" : "#f8fafc"};border-top:1px solid #e2e8f0;font-size:12px;color:#475569">\u05DE\u05E6\u05D1 \u05D4\u05DE\u05E2\u05E8\u05DB\u05EA: ${bits.join(" \xB7 ")}${warn}</td></tr>`;
+};
+var renderMorningHtml = (m, ships = [], { siteUrl, gadish = [], status = null }) => {
   const row = (cells) => `<tr>${cells.map((c) => `<td align="right" style="padding:6px;border-bottom:1px solid #f1f5f9;font-size:13px;vertical-align:top">${c}</td>`).join("")}</tr>`;
   const head = (cells) => `<tr style="background:#f1f5f9;color:#475569">${cells.map((c) => `<th align="right" style="padding:6px;font-size:12px;font-weight:600">${esc(c)}</th>`).join("")}</tr>`;
   const tag = (x) => x.isNew ? '<span style="background:#C8322B;color:#fff;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:bold">\u05D7\u05D3\u05E9</span> ' : `<span style="color:#b45309;font-size:11px;font-weight:bold">\u05D1\u05E8\u05E9\u05D9\u05DE\u05D4 ${x.days} ${x.days === 1 ? "\u05D9\u05D5\u05DD" : "\u05D9\u05DE\u05D9\u05DD"}</span> `;
@@ -3227,6 +3244,7 @@ var renderMorningHtml = (m, ships = [], { siteUrl, gadish = [] }) => {
     <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${head(["\u05E1\u05E4\u05E7", "\u05D7\u05D1\u05E8\u05D4 / \u05DE\u05E1\u05E4\u05E8 \u05DE\u05E2\u05E7\u05D1", "\u05E9\u05DC\u05D1", "\u05D4\u05D9\u05D4 \u05D0\u05DE\u05D5\u05E8 \u05DC\u05D4\u05D2\u05D9\u05E2"])}${m.lateShips.slice(0, 20).map((x) => row([`<b>${esc(x.sup || "\u2014")}</b>`, `${esc(x.carrier || "")}<br><span style="font-family:monospace;font-size:12px">${esc(x.track || "")}</span>`, esc(x.status || ""), `<b style="color:#C8322B">${esc(isoToDisplay(x.arr || ""))}</b><br><span style="font-size:11px;color:#64748b">\u05DC\u05E4\u05E0\u05D9 ${x.days} \u05D9\u05DE\u05D9\u05DD</span>`])).join("")}</table></td></tr>` : ""}
   ${ships.length ? `<tr><td style="padding:14px 18px;border-top:1px solid #e2e8f0"><h2 style="margin:0 0 8px;font-size:15px;color:#0f172a">\u05DE\u05E9\u05DC\u05D5\u05D7\u05D9\u05DD \u05E9\u05E0\u05D3\u05D7\u05D5 (${ships.length})</h2>
     <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse">${head(["\u05DE\u05DB\u05D5\u05DC\u05D4", "\u05E1\u05E4\u05E7", "\u05D4\u05D9\u05D4", "\u05E2\u05DB\u05E9\u05D9\u05D5", "\u05D3\u05D7\u05D9\u05D9\u05D4"])}${shipRows.join("")}</table></td></tr>` : ""}
+  ${renderStatusRow(status)}
   <tr><td style="padding:12px 18px;border-top:1px solid #e2e8f0"><a href="${esc(siteUrl)}" style="color:#1F5FBF;font-size:13px">\u05E4\u05EA\u05D7 \u05D1\u05D0\u05EA\u05E8 \u2190</a>
     <span style="color:#94a3b8;font-size:11px"> \xB7 \u05DE\u05D5\u05E6\u05E8 \u05E9\u05DC\u05D0 \u05E8\u05D5\u05E6\u05D9\u05DD \u05E2\u05DC\u05D9\u05D5 \u05EA\u05D6\u05DB\u05D5\u05E8\u05EA: \u05D1\u05DB\u05E8\u05D8\u05D9\u05E1 \u05D4\u05DE\u05D5\u05E6\u05E8 \u05D1\u05D0\u05EA\u05E8 \u2014 "\u05D0\u05DC \u05EA\u05D6\u05DB\u05D9\u05E8 \u05DC\u05D9" \u05D0\u05D5 "\u05DC\u05E4\u05D9 \u05D4\u05D6\u05DE\u05E0\u05D4"${m.snoozedCount ? ` \xB7 ${m.snoozedCount} \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05DE\u05D5\u05E9\u05EA\u05E7\u05D9\u05DD \u05DB\u05E8\u05D2\u05E2` : ""}</span></td></tr>
   </table></td></tr></table></body></html>`;
