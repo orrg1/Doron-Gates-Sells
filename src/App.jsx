@@ -22,7 +22,7 @@ import { debtAging } from './core/debts.js';
 import { buildTasks, TASK_KINDS } from './core/tasks.js';
 import { CREDIT_POLICIES, DEFAULT_TAGS, noCreditSet, linesByCustomer, healthScore } from './core/customers.js';
 import { fetchItemPrices, fetchCustomersByPriceList } from './itemPrices.js';
-import { excessBuyers, priceListCheck, orderPayments, termsFor, parsePayTerms, supplierReliabilityOf, forecastAccuracy, OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
+import { cleanSubstitutes, excessBuyers, priceListCheck, orderPayments, termsFor, parsePayTerms, supplierReliabilityOf, forecastAccuracy, OWN_MADE, procStatus, PROC_STATUS_LABEL, procChip, computeProducts, enrichOrders, overdueByProductOf, incomingMapOf, supplierConcentrationOf, makeLeadFor, importSuppliersOf, usageFromSnapshots } from './core/procModel.js';
 import { applyCardNames, applyCustomerNames, WALKIN_NAME, activeWatchOff, lineNote, productReturns, inactiveSkusOf, inactiveWithStock, salesOverview, dueToReorder, supplierReturns, orderCalendar, priceCheck, stoppedBuying, linkShipmentsToPOs, productStartDates, supplierOnTime, returnsAnalysis, brandsAnalysis, purchasePriceHistory, priceIncreases, supplierPriceIndex, stockTimelines, stockoutSummary, detectOutliers, saleLineId, supplierLeadTimes, applyInventory, applyOpenOrders, mergeLinesSince, HebrewMonthsMap, HebrewMonthsReverse, excelDateToJS, normalizeDate, getDateVal, monthsDiff, parsePriorityOrders, parseInventoryFile, parseCustomerMonthlyFile, parseCustomerProductFile, MONTH_FULL_LABELS, MONTH_ABBR_LABELS_SHORT, parseFlexDate, DAY_MS, startOfToday, SERVICE_LEVEL, calcOrderPlan, normHeader, findHeaderRow, colIndex, toIsoDate, isoToDisplay, isoToMonthKey, daysBetween, num, normCurrency, isJunkSku, linesCoverage, linesRange, NON_PRODUCT_LABEL, mergeLinesIntoMonthly, customerMonthlyFromLines, customerProductsFromLines, PROC_FILE_SIGNATURES, detectProcFileType, parseSalesLines, parsePurchaseLines, parseShipments, shipmentStage, SHIP_NAME_STOP, matchShipSupplier, withShipMarks, shipDeliveryText, SHIP_TRUCK_TYPES, mergeShipmentFile, withShipSups, shipExtraSups, MANUAL_SHIP_STEPS, SHIP_CARRIERS_MANUAL, guessCarrier, manualTrackUrl, manualToShipments, manualLate } from './core/data.js';
 
 // Excel parsing ships with the site; the CDN copy (loaded later) is only a fallback.
@@ -1571,7 +1571,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
 // Same numbers as the weekly email and the procurement page (buildDigest on the stored data).
 const OVERVIEW_APP_KEYS = ['procurementStock','procurementSupplier','procurementCost','procurementCurrency','exchangeRates','openOrders','procShipSupplierMap',
   'procOutlierDecisions','procurementLeadTime','procLeadAddTransit','excludeCurrentMonth','procSkipStockoutMonths','procurementMinStock','procurementCostHistory',
-  'procurementMOQ','procurementNames','prioritySyncAt','procAvgWindow','procMonthsToStock','procDefaultLeadTime','procOrderBlock','procShipPoLinks','procShipReceived','procShipDelivery','procShipExtraSups','procUsageMarks','procAlertSnooze','procOwnMadeAlertDays','procPackSize','procShipManual','procPoExclude','procPayTerms','procForecastLog','procBom','procSupInfo','custCreditLimits','custDebtNotes','custPayLog','todayDone','custPolicy','custWatch','custTagDefs'];
+  'procurementMOQ','procurementNames','prioritySyncAt','procAvgWindow','procMonthsToStock','procDefaultLeadTime','procOrderBlock','procShipPoLinks','procShipReceived','procShipDelivery','procShipExtraSups','procUsageMarks','procSubstitutes','procAlertSnooze','procOwnMadeAlertDays','procPackSize','procShipManual','procPoExclude','procPayTerms','procForecastLog','procBom','procSupInfo','custCreditLimits','custDebtNotes','custPayLog','todayDone','custPolicy','custWatch','custTagDefs'];
 const readAppState = (keys) => { const o = {}; keys.forEach(k => { let v = null; try { v = localStorage.getItem(k); } catch { /* none */ } if (v == null) return; try { o[k] = JSON.parse(v); } catch { o[k] = v; } }); return o; };
 const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpenProc, onOpenCustomer = null, onGo = null, salesLines = [], stoppedCount = 0, dueCount = 0 }) => {
   const [sets, setSets] = useState(null);
@@ -2606,6 +2606,78 @@ const containerLinks = (contText) => {
   });
 };
 
+// ─── Substitutes in the product card: "replaced by" / "replaces" / "equal to" another product ───
+const SubstitutePanel = ({ p, subs, setSub, productsAll, stockMap, isDarkMode, onOpen }) => {
+  const [adding, setAdding] = useState(false);
+  const [mode, setMode] = useState('replacedBy'); // replacedBy | replaces | equal
+  const [q, setQ] = useState('');
+  const [orderThis, setOrderThis] = useState(true);
+  const muted = isDarkMode ? 'text-slate-400' : 'text-slate-500', strong = isDarkMode ? 'text-slate-100' : 'text-slate-800';
+  const card = isDarkMode ? 'bg-slate-900/40 border border-slate-700' : 'bg-slate-50 border border-slate-200';
+  const sku = p.sku || p.key;
+  const nameOf = (k) => productsAll.find(x => (x.sku || x.key) === k)?.name || k;
+  const links = [];
+  if (subs[sku]) links.push({ sec: sku, to: subs[sku].to, type: subs[sku].type, other: subs[sku].to });
+  Object.entries(subs).forEach(([sec, r]) => { if (r.to === sku) links.push({ sec, to: sku, type: r.type, other: sec }); });
+  const label = (l) => l.type === 'replace' ? (l.sec === sku ? 'הוחלף ב' : 'מחליף את') : 'שווה ל';
+  const orderLabel = (l) => l.type === 'equal' ? (l.to === sku ? 'מזמינים את המוצר הזה' : 'מזמינים את החלופה') : (l.sec === sku ? 'מזמינים את החדש' : 'מזמינים את המוצר הזה');
+  const matches = q.trim().length >= 2 ? productsAll.filter(x => (x.sku || x.key) !== sku && (String(x.sku).toLowerCase().includes(q.trim().toLowerCase()) || String(x.name).includes(q.trim()))).slice(0, 8) : [];
+  const pick = (other) => {
+    if (mode === 'replacedBy') setSub(sku, { to: other, type: 'replace' });
+    else if (mode === 'replaces') setSub(other, { to: sku, type: 'replace' });
+    else if (orderThis) setSub(other, { to: sku, type: 'equal' }); else setSub(sku, { to: other, type: 'equal' });
+    setAdding(false); setQ('');
+  };
+  const btn = `text-xs font-semibold underline ${isDarkMode ? 'text-blue-300' : 'text-blue-700'}`;
+  return (
+    <div className={`rounded-xl px-3 py-2.5 text-sm space-y-1.5 ${card}`}>
+      <div className="flex items-center gap-2 flex-wrap">
+        <b className={strong}>מוצר חלופי</b>
+        {!links.length && !adding && <span className={`text-xs ${muted}`}>אין — אם יש מוצר שמחליף אותו או שווה לו, כדאי להגדיר כדי שהמלאי וההזמנות יחושבו יחד</span>}
+        {!adding && <button type="button" className={`${btn} mr-auto`} onClick={() => setAdding(true)}>+ הוסף</button>}
+      </div>
+      {links.map(l => {
+        const st = stockMap[l.other];
+        return (
+          <div key={l.sec + l.to} className="flex items-center gap-2 flex-wrap text-xs">
+            <span className={muted}>{label(l)}</span>
+            <button type="button" className={btn} onClick={() => onOpen?.(l.other)}>{nameOf(l.other)}</button>
+            <span className={muted}>({l.other}) · במלאי {st ?? '—'}</span>
+            <span className={`rounded px-1.5 py-0.5 ${isDarkMode ? 'bg-slate-700 text-slate-200' : 'bg-white text-slate-600 border border-slate-200'}`}>{orderLabel(l)}</span>
+            {l.type === 'equal' && <button type="button" className={btn} onClick={() => { setSub(l.sec, null); setSub(l.to, { to: l.sec, type: 'equal' }); }}>החלף את מי מזמינים</button>}
+            <button type="button" className={`${btn} mr-auto`} onClick={() => setSub(l.sec, null)}>הסר</button>
+          </div>
+        );
+      })}
+      {adding && (
+        <div className="space-y-2 pt-1">
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {[['replacedBy', 'המוצר הזה הוחלף ב…'], ['replaces', 'המוצר הזה מחליף את…'], ['equal', 'שווה ל… (שניהם נמכרים)']].map(([k, t]) => (
+              <button key={k} type="button" onClick={() => setMode(k)} aria-pressed={mode === k}
+                className={`px-2 py-1 rounded-md border ${mode === k ? 'bg-blue-600 border-blue-600 text-white' : isDarkMode ? 'border-slate-600 text-slate-200' : 'border-slate-300 text-slate-700 bg-white'}`}>{t}</button>
+            ))}
+          </div>
+          {mode === 'equal' && <label className={`flex items-center gap-2 text-xs ${strong}`}><input type="checkbox" checked={orderThis} onChange={e => setOrderThis(e.target.checked)} /> מזמינים את המוצר הזה (אחרת — את החלופה)</label>}
+          <p className={`text-[11px] ${muted}`}>{mode === 'equal' ? 'המלאי של שניהם נספר יחד, והמלצת ההזמנה אחת — על המוצר שמזמינים.' : 'המכירות של הישן נספרות כביקוש של החדש, הישן לא מוזמן יותר, והמלאי שנשאר ממנו נספר לחדש.'}</p>
+          <div className="flex items-center gap-2">
+            <input autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder='מק"ט או שם המוצר' aria-label="חיפוש מוצר חלופי"
+              className={`flex-1 px-2.5 py-1.5 rounded-lg border text-sm ${isDarkMode ? 'bg-slate-900 border-slate-600 text-slate-100' : 'bg-white border-slate-300'}`} />
+            <button type="button" className={btn} onClick={() => { setAdding(false); setQ(''); }}>ביטול</button>
+          </div>
+          {matches.length > 0 && (
+            <ul className={`rounded-lg border divide-y text-xs ${isDarkMode ? 'border-slate-700 divide-slate-700' : 'border-slate-200 divide-slate-100 bg-white'}`}>
+              {matches.map(x => (
+                <li key={x.sku || x.key}><button type="button" onClick={() => pick(x.sku || x.key)} className={`w-full text-right px-2.5 py-1.5 ${isDarkMode ? 'hover:bg-slate-700' : 'hover:bg-slate-50'}`}>
+                  <b className={strong}>{x.name}</b> <span className={muted}>· {x.sku} · במלאי {x.currentStock ?? '—'}</span></button></li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWarehouses = null, sharedSalesLines = null, cardRequest = null, isVisible = true, onShowPage = null, requestedFocus = null, requestedView = null, onRequestedViewHandled, onOpenSyncCenter, onSalesLinesChange, onCustomersChange, salesData: salesDataRaw, suppliersData = [], onOpenSupplierAnalytics, isDarkMode, apiKey, costMap, setCostMap, currencyMap, setCurrencyMap, exchangeRates, jumpTo, onJumpToSales, excludeCurrentMonth, otherSources = [] }) => {
   const [stockMap, setStockMap] = useState(() => { try { return JSON.parse(localStorage.getItem('procurementStock')||'{}'); } catch { return {}; } });
   // SKU → product name, captured from the inventory file. Needed so items
@@ -2632,7 +2704,8 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   const [itemsExtra, setItemsExtra] = useState({});
   const [familyFilter, setFamilyFilter] = useState('');
   const [outlierOnly, setOutlierOnly] = useState(false);
-  const [noCostOnly, setNoCostOnly] = useState(false); // products with no purchase price (from the head chip)
+  const [noCostOnly, setNoCostOnly] = useState(false);
+  const [subOnly, setSubOnly] = useState(false); // products that have a substitute // products with no purchase price (from the head chip)
   // Daily stock snapshots written by the nightly server sync ({ days:[{ d, s:{sku:qty} }] })
   const [stockHistory, setStockHistory] = useState({ days: [] });
   // Months a product was out of stock don't count as "low demand" in its average (on by default).
@@ -2710,6 +2783,16 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   // pack size set by hand per SKU (bought in packs, sold by the unit) — { sku: n }; 1 = "not a pack" (overrides Priority)
   const [packOverride, setPackOverrideState] = useState(() => { try { return JSON.parse(localStorage.getItem('procPackSize')||'{}') || {}; } catch { return {}; } });
   const setPackSize = (sku, n) => setPackOverrideState(prev => { const next = { ...prev }; if (n == null || n === '') delete next[sku]; else next[sku] = Number(n); try { localStorage.setItem('procPackSize', JSON.stringify(next)); } catch { /* best-effort */ } return next; });
+  // substitutes: { secondarySku: { to: primarySku, type: 'replace' | 'equal' } } — the primary is the one ordered
+  const [substitutes, setSubstitutesState] = useState(() => { try { return JSON.parse(localStorage.getItem('procSubstitutes')||'{}') || {}; } catch { return {}; } });
+  const setSubstitute = (sku, val) => setSubstitutesState(prev => {
+    const next = { ...prev }; if (val) next[sku] = { ...val, at: new Date().toISOString().slice(0,10) }; else delete next[sku];
+    // one link per product: a product that becomes primary can't stay someone's secondary, and vice versa
+    if (val) { delete next[val.to]; Object.keys(next).forEach(k => { if (next[k].to === sku) delete next[k]; }); }
+    try { localStorage.setItem('procSubstitutes', JSON.stringify(next)); } catch { /* best-effort */ }
+    try { window.dispatchEvent(new Event('bizdata:substitutes')); } catch { /* none */ }
+    return next;
+  });
   // products the person marked as used in production: their plan follows what leaves the stock
   const [usageMarks, setUsageMarksState] = useState(() => { try { return JSON.parse(localStorage.getItem('procUsageMarks')||'{}') || {}; } catch { return {}; } });
   const setUsageMark = (sku, on) => setUsageMarksState(prev => {
@@ -3486,8 +3569,8 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   // what really left the stock (incl. production use) from the nightly snapshots
   const usageBySku = useMemo(() => usageFromSnapshots({ stockHistory, purchaseLines, salesLines }), [stockHistory, purchaseLines, salesLines]);
   const moqPriority = useMemo(() => supInfo.moq || {}, [supInfo]);
-  const productsAll = useMemo(() => computeProducts({ bom: procBom, moqPriority, usageBySku, salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride, usageMarks }),
-    [procBom, moqPriority, usageBySku, usageMarks, leadFor, stockouts, skipStockoutMonths, outliers, outlierDecisions, salesData, stockMap, costMap, costHistory, minStockMap, supplierMap, moqMap, currencyMap, leadTimeMap, leadStats, leadAddTransit, monthsToStock, leadTime, incomingMap, overdueByProduct, avgWindowMonths, excludeCurrentMonth, supplierConcentration, exchangeRates, lastSupBySku, purchBySku, itemsExtra, orderBlock, packOverride]);
+  const productsAll = useMemo(() => computeProducts({ bom: procBom, moqPriority, usageBySku, salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride, usageMarks, substitutes }),
+    [procBom, moqPriority, usageBySku, usageMarks, substitutes, leadFor, stockouts, skipStockoutMonths, outliers, outlierDecisions, salesData, stockMap, costMap, costHistory, minStockMap, supplierMap, moqMap, currencyMap, leadTimeMap, leadStats, leadAddTransit, monthsToStock, leadTime, incomingMap, overdueByProduct, avgWindowMonths, excludeCurrentMonth, supplierConcentration, exchangeRates, lastSupBySku, purchBySku, itemsExtra, orderBlock, packOverride]);
   const products = useMemo(() => productsAll.filter(p => !p.inactive), [productsAll]);
   useEffect(() => {
     if (!jumpPending || !productsAll.length) return;
@@ -3520,6 +3603,7 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
     if (actionFilter==='late') data=data.filter(p=>p.overdue);
     if (outlierOnly) data=data.filter(p=>p.outlierPending>0);
     if (noCostOnly) data=data.filter(p=>!(p.unitCostOriginal>0));
+    if (subOnly) data=data.filter(p=>p.subTo||p.subFrom);
     if (searchTerm) data=data.filter(p=>smartMatch(p.name, searchTerm)||smartMatch(p.sku, searchTerm));
     return [...data].sort((a,b)=>{
       const va=a[sortConfig.key], vb=b[sortConfig.key];
@@ -3537,7 +3621,7 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
       const cmp = sortConfig.direction==='asc'?(va<vb?-1:va>vb?1:0):(va>vb?-1:va<vb?1:0);
       return cmp || (b.orderCost||0)-(a.orderCost||0) || (b.totalRev||0)-(a.totalRev||0);
     });
-  }, [products, productsAll, abcFilter, familyFilter, outlierOnly, noCostOnly, riskFilter, actionFilter, searchTerm, sortConfig]);
+  }, [products, productsAll, abcFilter, familyFilter, outlierOnly, noCostOnly, subOnly, riskFilter, actionFilter, searchTerm, sortConfig]);
   const outlierPendingCount = useMemo(() => products.filter(p => p.outlierPending > 0).length, [products]);
   const familyOptions = useMemo(() => {
     const m = {}; products.forEach(p => { if (Object.keys(itemsExtra).length) { const f = p.family || 'ללא משפחה'; m[f] = (m[f]||0) + 1; } });
@@ -3691,8 +3775,9 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
         const stockValue = (p.currentStock??0) * (p.unitCost??0);
         return { ...p, lastSaleDate, daysSince, stockValue, neverSold: !lastSaleDate };
       }), ...neverSold, ...inactiveDead]
+      .filter(r => !substitutes[r.sku])
       .sort((a,b) => (b.stockValue||0)-(a.stockValue||0));
-  }, [products, salesData, deadStockDays, stockMap, nameMap, costMap, currencyMap, supplierMap, exchangeRates, itemsExtra, inactiveStock]);
+  }, [products, salesData, deadStockDays, stockMap, nameMap, costMap, currencyMap, supplierMap, exchangeRates, itemsExtra, inactiveStock, substitutes]);
 
   // ── Excess stock: items that DO sell, but stock (+ what's on the way) is far
   // beyond what the plan needs: demand over lead time + target months, plus the
@@ -3701,7 +3786,7 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   const excessData = useMemo(() => {
     const rows = [];
     products.forEach(p => {
-      if (!(p.avgMonthly > 0) || !(p.currentStock > 0)) return;
+      if (!(p.avgMonthly > 0) || !(p.currentStock > 0) || p.subTo) return;
       const buffer = Math.max(p.safetyStock || 0, p.minStock || 0);
       const needed = (p.projectedDemand || 0) + buffer + p.avgMonthly * excessMarginMonths;
       const total = p.currentStock + (p.incomingQty || 0);
@@ -3714,7 +3799,7 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
         excessValue: p.unitCost ? onHandExcess * p.unitCost : null, poExcessValue: p.unitCost ? poExcess * p.unitCost : null });
     });
     return rows.sort((a, b) => (b.excessValue || 0) - (a.excessValue || 0));
-  }, [products, excessMarginMonths]);
+  }, [products, excessMarginMonths]); // substitutes (p.subTo) are left out — their stock is counted on the product ordered
   const excessSummary = useMemo(() => {
     const bySup = {}, byFam = {};
     let value = 0, poValue = 0, poCount = 0;
@@ -4535,6 +4620,8 @@ const renderProductRow = (p) => {
               </section>
             )}
 
+            <SubstitutePanel p={p} subs={substitutes} setSub={setSubstitute} productsAll={productsAll} stockMap={stockMap} isDarkMode={isDarkMode} onOpen={(k)=>setDrawerKey(k)}/>
+
             {/* Why this quantity */}
             <details className="group">
               <summary className={`cursor-pointer list-none text-sm font-bold mb-2 flex items-center gap-1.5 ${strong}`}><ChevronDown className={`w-4 h-4 transition-transform group-open:rotate-180 ${muted}`}/>למה הכמות הזו?</summary>
@@ -4872,7 +4959,7 @@ const renderProductRow = (p) => {
                     <option value="mto">לפי הזמנה — בלי מלאי ובלי התראות</option>
                     {(orderBlock.suppliers[p.supplier]==='phasing' || p.orderMark==='keep' || p.mtoAuto) && <option value="keep">ממשיכים להזמין</option>}
                   </select>
-                  {p.orderBlocked && <span className={`mr-2 text-[11px] ${muted}`}>{p.orderBlocked==='supplier' ? 'הספק בהפסקה' : p.orderBlocked==='mto' ? 'לפי הזמנה' : p.orderBlocked==='kit' ? 'ערכה — מזמינים את הרכיבים' : 'לא מזמינים'} — לא נכלל בהמלצות ובהתראות</span>}
+                  {p.orderBlocked && <span className={`mr-2 text-[11px] ${muted}`}>{p.orderBlocked==='supplier' ? 'הספק בהפסקה' : p.orderBlocked==='mto' ? 'לפי הזמנה' : p.orderBlocked==='kit' ? 'ערכה — מזמינים את הרכיבים' : p.orderBlocked==='sub' ? (p.subTo?.type==='replace' ? `הוחלף ב-${p.subTo.name}` : `מוזמן דרך ${p.subTo?.name}`) : 'לא מזמינים'} — לא נכלל בהמלצות ובהתראות</span>}
                 </dd>
                 {p.family && <><dt className={muted}>משפחת מוצר</dt><dd className={`font-semibold ${strong}`}>{p.family}{p.ownMade && <span className={`mr-2 text-[11px] px-1.5 py-0.5 rounded ${procChipCls('watch',isDarkMode)}`}>ייצור עצמי</span>}</dd></>}
                 {p.avgCostPriority>0 && <><dt className={muted}>עלות ממוצעת (Priority)</dt><dd className={`font-semibold ${strong}`}>{formatUnitCost(p.avgCostPriority, null)}</dd></>}
@@ -7995,7 +8082,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
               ))}
             </div>
             {(() => {
-              const extra = (familyFilter?1:0) + (outlierOnly?1:0) + (noCostOnly?1:0);
+              const extra = (familyFilter?1:0) + (outlierOnly?1:0) + (noCostOnly?1:0) + (subOnly?1:0);
               return (
                 <div className="relative" data-more-filters>
                   <button type="button" onClick={()=>setProdMoreOpen(v=>!v)} aria-expanded={prodMoreOpen}
@@ -8025,11 +8112,14 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
                       <label className={`flex items-center gap-2 text-xs font-semibold cursor-pointer ${isDarkMode?'text-slate-200':'text-slate-700'}`}>
                         <input type="checkbox" checked={noCostOnly} onChange={()=>setNoCostOnly(v=>!v)}/> רק מוצרים בלי מחיר קנייה
                       </label>
+                      <label className={`flex items-center gap-2 text-xs font-semibold cursor-pointer ${isDarkMode?'text-slate-200':'text-slate-700'}`}>
+                        <input type="checkbox" checked={subOnly} onChange={()=>setSubOnly(v=>!v)}/> רק מוצרים עם מוצר חלופי ({Object.keys(substitutes).length} קשרים)
+                      </label>
                       <button type="button" onClick={()=>{ setShowLegend(p=>!p); setProdMoreOpen(false); }}
                         className={`flex items-center gap-1.5 text-xs font-semibold ${isDarkMode?'text-blue-300':'text-blue-700'}`}>
                         <Info className="w-3.5 h-3.5"/> {showLegend ? 'הסתר הסבר A/B/C' : 'מה זה A/B/C ו-X/Y/Z?'}
                       </button>
-                      {extra>0 && <button type="button" onClick={()=>{ setFamilyFilter(''); setOutlierOnly(false); setNoCostOnly(false); }} className={`text-xs underline ${isDarkMode?'text-slate-400':'text-slate-500'}`}>נקה סינון נוסף</button>}
+                      {extra>0 && <button type="button" onClick={()=>{ setFamilyFilter(''); setOutlierOnly(false); setNoCostOnly(false); setSubOnly(false); }} className={`text-xs underline ${isDarkMode?'text-slate-400':'text-slate-500'}`}>נקה סינון נוסף</button>}
                     </div>
                     </>
                   )}
@@ -8631,8 +8721,12 @@ const App = ({ access = { full: true, areas: [] } }) => {
       return next;
     });
   }, []);
-  const stoppedPairs = useMemo(() => stoppedBuying(activeSalesLines).filter(p => !custOffSet.has(p.cid)), [activeSalesLines, custOffSet]);
-  const duePairs = useMemo(() => dueToReorder(activeSalesLines).filter(p => !custOffSet.has(p.cid)), [activeSalesLines, custOffSet]);
+  // a product and its substitute count as one for "stopped buying" (moving to the new model isn't stopping)
+  const [subAliasVer, setSubAliasVer] = useState(0);
+  useEffect(() => { const f = () => setSubAliasVer(v => v + 1); window.addEventListener('bizdata:substitutes', f); window.addEventListener('storage', f); return () => { window.removeEventListener('bizdata:substitutes', f); window.removeEventListener('storage', f); }; }, []);
+  const subAlias = useMemo(() => { let raw = {}; try { raw = JSON.parse(localStorage.getItem('procSubstitutes') || '{}') || {}; } catch { /* none */ } const a = {}; Object.entries(cleanSubstitutes(raw)).forEach(([k, r]) => { a[k] = r.to; }); return Object.keys(a).length ? a : null; }, [subAliasVer]); // eslint-disable-line react-hooks/exhaustive-deps
+  const stoppedPairs = useMemo(() => stoppedBuying(activeSalesLines, { alias: subAlias }).filter(p => !custOffSet.has(p.cid)), [activeSalesLines, custOffSet, subAlias]);
+  const duePairs = useMemo(() => dueToReorder(activeSalesLines, { alias: subAlias }).filter(p => !custOffSet.has(p.cid)), [activeSalesLines, custOffSet, subAlias]);
   const [lastSyncAt, setLastSyncAt] = useState(() => { try { return Number(localStorage.getItem('prioritySyncAt')) || null; } catch { return null; } });
   // every Priority sync lives in the sync center (SyncCenter.jsx): the sidebar button opens it
   const [syncCenterOpen, setSyncCenterOpen] = useState(false);

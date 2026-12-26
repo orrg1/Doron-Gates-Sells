@@ -27,10 +27,19 @@ export const procStatus = (p) => {
 };
 export const PROC_STATUS_LABEL = { now:'להזמין עכשיו', soon:'להזמין בקרוב', watch:'לעקוב', ok:'תקין', unknown:'אין נתוני מלאי', stopped:'לא מזמינים' };
 // The single note shown under a product name — the most important one wins.
+// substitutes as stored: drop self-links, chains (a secondary that is itself a primary) and broken rows
+export const cleanSubstitutes = (raw = {}) => {
+  const out = {};
+  Object.entries(raw || {}).forEach(([k, r]) => { if (r && r.to && r.to !== k && (r.type === 'replace' || r.type === 'equal')) out[k] = { to: String(r.to), type: r.type }; });
+  Object.keys(out).forEach(k => { if (out[out[k].to]) delete out[k]; });
+  return out;
+};
 export const procChip = (p) => {
   if (p.inactive) return { t:'מוצר לא פעיל בפריוריטי', k:'muted' };
+  if (p.orderBlocked === 'sub') return { t: p.subTo.type === 'replace' ? `הוחלף ב-${p.subTo.name} — מזמינים את החדש; המלאי שנשאר נמכר קודם` : `חלופה של ${p.subTo.name} — מזמינים דרכו`, k:'muted' };
   if (p.orderBlocked === 'kit') return { t:'ערכה — הביקוש עובר לרכיבים שלה (עץ מוצר בפריוריטי)', k:'muted' };
   if (p.orderBlocked === 'mto') return { t: p.mtoAuto === 'own' ? 'ייצור עצמי — המלאי לא מתעדכן בפריוריטי, בלי המלצת הזמנה' : p.mtoAuto === 'size' ? 'לפי מידה — לא מחזיקים במלאי' : 'לפי הזמנה — בלי מלאי ובלי התראות', k:'muted' };
+  if (p.subFrom && p.subStock > 0) return { t:`כולל ${p.subStock} יח׳ במלאי של ${p.subFrom.map(x => x.name).join(', ')} (${p.subFrom[0].type === 'replace' ? 'הדגם הקודם' : 'חלופה'})`, k:'muted' };
   if (p.negativeStock != null) return { t:`מלאי שלילי בפריוריטי (${p.negativeStock}) — לבדוק; בחישוב נספר כ-0`, k:'watch' };
   if (p.overdue) return { t:`הזמנה באיחור ${p.overdue.maxDays} ימים`, k:'now' };
   if (p.moqWarn) return { t:`העיגול ל${p.moqWarn.by === 'moq' ? 'כמות מינימום' : 'אריזות'} מוסיף ${p.moqWarn.extra} יח׳ — ${p.moqWarn.months != null ? `מלאי ל-${p.moqWarn.months} חודשים` : 'בלי מכירות'}`, k:'watch' };
@@ -68,7 +77,7 @@ export const computeProducts = (ctx) => {
   const { bom = {}, moqPriority = {} } = ctx;
   const salesData = explodeKits(ctx.salesData || [], bom);
   const moqMap = { ...moqPriority, ...(ctx.moqMap || {}) };
-  const { excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {}, usageMarks = {} } = ctx;
+  const { excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {}, usageMarks = {}, substitutes = {} } = ctx;
   if (!salesData.length) return [];
   const map = {};
   salesData.forEach(row => {
@@ -83,6 +92,20 @@ export const computeProducts = (ctx) => {
       map[key].monthlyRev[row.date]  = (map[key].monthlyRev[row.date]||0)+(row.total||0);
     }
   });
+  // ── Substitutes: { secondarySku: { to: primarySku, type: 'replace' | 'equal' } } ──
+  // The primary is the one that is ordered: it takes the other's sales history as demand (a replacement
+  // carries the old model's customers; two equal products share one demand), and the other's stock and
+  // open orders count toward its plan. The secondary gets no order of its own.
+  const subs = cleanSubstitutes(substitutes);
+  const subFromOf = {};
+  Object.entries(subs).forEach(([sec, r]) => {
+    const a = map[sec]; if (!a) return;
+    const t = (map[r.to] ||= { sku: r.to, name: itemsExtra?.[r.to]?.name || r.to, monthlyData: {}, monthlyRev: {}, totalQty: 0, totalRev: 0, kitQty: 0 });
+    Object.entries(a.monthlyData).forEach(([d, q]) => { t.monthlyData[d] = (t.monthlyData[d] || 0) + q; });
+    Object.entries(a.monthlyRev).forEach(([d, v]) => { t.monthlyRev[d] = (t.monthlyRev[d] || 0) + v; });
+    t.totalQty += a.totalQty; t.totalRev += a.totalRev;
+  });
+  Object.entries(subs).forEach(([sec, r]) => { (subFromOf[r.to] ||= []).push({ sku: sec, type: r.type, name: map[sec]?.name || itemsExtra?.[sec]?.name || sec }); });
   // All months in dataset (used for sparkline / seasonality base)
   // Most customers are invoiced only at month-end/start of next month, so the
   // single most recent calendar month is almost always incomplete. When the
@@ -301,8 +324,12 @@ export const computeProducts = (ctx) => {
     // A negative balance in Priority is a bookkeeping gap (a sale before its receipt was entered, a count not
     // reported) — not a real shortage to buy back. The plan counts it as 0 and the product is flagged.
     const negativeStock = currentStock != null && currentStock < 0 ? currentStock : null;
-    const stockForPlan = currentStock != null ? Math.max(0, currentStock) : 0;
-    const effectiveStock = stockForPlan + incomingQty;
+    // stock and open orders of its substitutes (sold instead of it) count toward the plan
+    const subFrom = subFromOf[p.sku] || null;
+    const subStock = subFrom ? subFrom.reduce((t, x) => t + Math.max(0, Number(stockMap[x.sku]) || 0), 0) : 0;
+    const subIncoming = subFrom ? subFrom.reduce((t, x) => t + (Number(incomingMap[x.sku]) || 0), 0) : 0;
+    const stockForPlan = (currentStock != null ? Math.max(0, currentStock) : 0) + subStock;
+    const effectiveStock = stockForPlan + incomingQty + subIncoming;
     const demandDaily = demandMonthly / 30;
     const effectiveCoverDays = (currentStock!==null && demandDaily > 0) ? Math.round(effectiveStock / demandDaily) : null;
     const effectiveCoverMonths = (currentStock!==null && demandMonthly > 0) ? effectiveStock / demandMonthly : null;
@@ -319,6 +346,8 @@ export const computeProducts = (ctx) => {
     if (mtoAuto) orderBlocked = 'mto';
     const isKit = !!(bom[p.sku] && bom[p.sku].length);
     if (isKit && !orderBlocked) orderBlocked = 'kit'; // assembled from its parts — the parts get the demand
+    const subTo = subs[p.sku] ? { ...subs[p.sku], name: map[subs[p.sku].to]?.name || subs[p.sku].to } : null;
+    if (subTo && !orderBlocked) orderBlocked = 'sub'; // ordered through its substitute
     const plan = calcOrderPlan({ avgMonthly: demandMonthly, stdDev, abc:p.abc, leadTime:effectiveLeadTime, leadTimeStd: lf.std, monthsToStock, seasonalityIdx, seasonalityReliable, nextMonIdx, effectiveStock, minStock, moq, pack: packSize || 1 });
     const { suggestedOrderRaw, suggestedOrderFlat, safetyStock, projectedDemand, serviceLevel, seasonalApplied } = plan;
     const suggestedOrder = orderBlocked ? 0 : plan.suggestedOrder; // not ordered any more → no recommendation
@@ -361,6 +390,7 @@ export const computeProducts = (ctx) => {
 
     const out = { ...p, key, avgMonthly, avgDataMonths, isLimitedData, windowMonths: allMonths.length, avgDaily, sparkline, trendSeries, trend, forecastNext, seasonalFactor, seasonalityReliable, seasonalityIdx, monthlyAvgs, cv, stdDev, xyz, abcXyz, safetyStock, serviceLevel, projectedDemand, seasonalApplied, suggestedOrderFlat, lifecycle, currentStock, unitCost, unitCostOriginal, costConverted, costCurrencyBlocked, priceChangePct, prevPrice, priceChangedAt, minStock, supplier, currency, moq, effectiveLeadTime, leadTimeOverridden, leadTimeSource, leadTimeStd: lf.std, nextMonIdx, coverageMonths, coverageDays, incomingQty, overdue, effectiveStock, effectiveCoverDays, effectiveCoverMonths, suggestedOrder, suggestedOrderRaw, orderCost, orderCostOriginal, packSize, packSource, packUnit, risk, physicalRisk, shortNowCoveredByPO, riskScore };
     out.orderBlocked = orderBlocked; out.orderMark = mark; out.mtoAuto = mtoAuto;
+    out.subTo = subTo; out.subFrom = subFrom; out.subStock = subStock; out.subIncoming = subIncoming;
     out.moqWarn = orderBlocked ? null : moqWarn; out.isKit = isKit; out.kitQty = p.kitQty || 0; out.moqFromPriority = moqPriority[p.sku] != null && (ctx.moqMap || {})[p.sku] == null; out.planTarget = target; out.postponeQty = postponeQty;
     out.demandMonthly = demandMonthly; out.demandNote = demandNote; out.last3Avg = last3Avg; out.usage = usage; out.usageApplied = usageApplied; out.negativeStock = negativeStock;
     if (p.inactive) { out.suggestedOrder = 0; out.orderCost = 0; out.orderBlocked = out.orderBlocked || 'inactive'; }

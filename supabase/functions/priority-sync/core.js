@@ -2110,10 +2110,22 @@ var procStatus = (p) => {
   if (p.overdue || p.shortNowCoveredByPO) return "watch";
   return "ok";
 };
+var cleanSubstitutes = (raw = {}) => {
+  const out = {};
+  Object.entries(raw || {}).forEach(([k, r]) => {
+    if (r && r.to && r.to !== k && (r.type === "replace" || r.type === "equal")) out[k] = { to: String(r.to), type: r.type };
+  });
+  Object.keys(out).forEach((k) => {
+    if (out[out[k].to]) delete out[k];
+  });
+  return out;
+};
 var procChip = (p) => {
   if (p.inactive) return { t: "\u05DE\u05D5\u05E6\u05E8 \u05DC\u05D0 \u05E4\u05E2\u05D9\u05DC \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9", k: "muted" };
+  if (p.orderBlocked === "sub") return { t: p.subTo.type === "replace" ? `\u05D4\u05D5\u05D7\u05DC\u05E3 \u05D1-${p.subTo.name} \u2014 \u05DE\u05D6\u05DE\u05D9\u05E0\u05D9\u05DD \u05D0\u05EA \u05D4\u05D7\u05D3\u05E9; \u05D4\u05DE\u05DC\u05D0\u05D9 \u05E9\u05E0\u05E9\u05D0\u05E8 \u05E0\u05DE\u05DB\u05E8 \u05E7\u05D5\u05D3\u05DD` : `\u05D7\u05DC\u05D5\u05E4\u05D4 \u05E9\u05DC ${p.subTo.name} \u2014 \u05DE\u05D6\u05DE\u05D9\u05E0\u05D9\u05DD \u05D3\u05E8\u05DB\u05D5`, k: "muted" };
   if (p.orderBlocked === "kit") return { t: "\u05E2\u05E8\u05DB\u05D4 \u2014 \u05D4\u05D1\u05D9\u05E7\u05D5\u05E9 \u05E2\u05D5\u05D1\u05E8 \u05DC\u05E8\u05DB\u05D9\u05D1\u05D9\u05DD \u05E9\u05DC\u05D4 (\u05E2\u05E5 \u05DE\u05D5\u05E6\u05E8 \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9)", k: "muted" };
   if (p.orderBlocked === "mto") return { t: p.mtoAuto === "own" ? "\u05D9\u05D9\u05E6\u05D5\u05E8 \u05E2\u05E6\u05DE\u05D9 \u2014 \u05D4\u05DE\u05DC\u05D0\u05D9 \u05DC\u05D0 \u05DE\u05EA\u05E2\u05D3\u05DB\u05DF \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9, \u05D1\u05DC\u05D9 \u05D4\u05DE\u05DC\u05E6\u05EA \u05D4\u05D6\u05DE\u05E0\u05D4" : p.mtoAuto === "size" ? "\u05DC\u05E4\u05D9 \u05DE\u05D9\u05D3\u05D4 \u2014 \u05DC\u05D0 \u05DE\u05D7\u05D6\u05D9\u05E7\u05D9\u05DD \u05D1\u05DE\u05DC\u05D0\u05D9" : "\u05DC\u05E4\u05D9 \u05D4\u05D6\u05DE\u05E0\u05D4 \u2014 \u05D1\u05DC\u05D9 \u05DE\u05DC\u05D0\u05D9 \u05D5\u05D1\u05DC\u05D9 \u05D4\u05EA\u05E8\u05D0\u05D5\u05EA", k: "muted" };
+  if (p.subFrom && p.subStock > 0) return { t: `\u05DB\u05D5\u05DC\u05DC ${p.subStock} \u05D9\u05D7\u05F3 \u05D1\u05DE\u05DC\u05D0\u05D9 \u05E9\u05DC ${p.subFrom.map((x) => x.name).join(", ")} (${p.subFrom[0].type === "replace" ? "\u05D4\u05D3\u05D2\u05DD \u05D4\u05E7\u05D5\u05D3\u05DD" : "\u05D7\u05DC\u05D5\u05E4\u05D4"})`, k: "muted" };
   if (p.negativeStock != null) return { t: `\u05DE\u05DC\u05D0\u05D9 \u05E9\u05DC\u05D9\u05DC\u05D9 \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9 (${p.negativeStock}) \u2014 \u05DC\u05D1\u05D3\u05D5\u05E7; \u05D1\u05D7\u05D9\u05E9\u05D5\u05D1 \u05E0\u05E1\u05E4\u05E8 \u05DB-0`, k: "watch" };
   if (p.overdue) return { t: `\u05D4\u05D6\u05DE\u05E0\u05D4 \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8 ${p.overdue.maxDays} \u05D9\u05DE\u05D9\u05DD`, k: "now" };
   if (p.moqWarn) return { t: `\u05D4\u05E2\u05D9\u05D2\u05D5\u05DC \u05DC${p.moqWarn.by === "moq" ? "\u05DB\u05DE\u05D5\u05EA \u05DE\u05D9\u05E0\u05D9\u05DE\u05D5\u05DD" : "\u05D0\u05E8\u05D9\u05D6\u05D5\u05EA"} \u05DE\u05D5\u05E1\u05D9\u05E3 ${p.moqWarn.extra} \u05D9\u05D7\u05F3 \u2014 ${p.moqWarn.months != null ? `\u05DE\u05DC\u05D0\u05D9 \u05DC-${p.moqWarn.months} \u05D7\u05D5\u05D3\u05E9\u05D9\u05DD` : "\u05D1\u05DC\u05D9 \u05DE\u05DB\u05D9\u05E8\u05D5\u05EA"}`, k: "watch" };
@@ -2145,7 +2157,7 @@ var computeProducts = (ctx) => {
   const { bom = {}, moqPriority = {} } = ctx;
   const salesData = explodeKits(ctx.salesData || [], bom);
   const moqMap = { ...moqPriority, ...ctx.moqMap || {} };
-  const { excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {}, usageMarks = {} } = ctx;
+  const { excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {}, usageMarks = {}, substitutes = {} } = ctx;
   if (!salesData.length) return [];
   const map = {};
   salesData.forEach((row) => {
@@ -2160,6 +2172,24 @@ var computeProducts = (ctx) => {
       map[key].monthlyData[row.date] = (map[key].monthlyData[row.date] || 0) + (row.quantity || 0);
       map[key].monthlyRev[row.date] = (map[key].monthlyRev[row.date] || 0) + (row.total || 0);
     }
+  });
+  const subs = cleanSubstitutes(substitutes);
+  const subFromOf = {};
+  Object.entries(subs).forEach(([sec, r]) => {
+    const a = map[sec];
+    if (!a) return;
+    const t = map[r.to] ||= { sku: r.to, name: itemsExtra?.[r.to]?.name || r.to, monthlyData: {}, monthlyRev: {}, totalQty: 0, totalRev: 0, kitQty: 0 };
+    Object.entries(a.monthlyData).forEach(([d, q]) => {
+      t.monthlyData[d] = (t.monthlyData[d] || 0) + q;
+    });
+    Object.entries(a.monthlyRev).forEach(([d, v]) => {
+      t.monthlyRev[d] = (t.monthlyRev[d] || 0) + v;
+    });
+    t.totalQty += a.totalQty;
+    t.totalRev += a.totalRev;
+  });
+  Object.entries(subs).forEach(([sec, r]) => {
+    (subFromOf[r.to] ||= []).push({ sku: sec, type: r.type, name: map[sec]?.name || itemsExtra?.[sec]?.name || sec });
   });
   let allMonthsFull = [...new Set(salesData.map((d) => d.date).filter(Boolean))].sort((a, b) => getDateVal(a) - getDateVal(b));
   if (excludeCurrentMonth && allMonthsFull.length > 1) allMonthsFull = allMonthsFull.slice(0, -1);
@@ -2340,8 +2370,11 @@ var computeProducts = (ctx) => {
     const incomingQty = incomingMap[key] ?? incomingMap[p.sku] ?? incomingMap[p.name] ?? 0;
     const overdue = overdueByProduct[key] ?? overdueByProduct[p.sku] ?? overdueByProduct[p.name] ?? null;
     const negativeStock = currentStock != null && currentStock < 0 ? currentStock : null;
-    const stockForPlan = currentStock != null ? Math.max(0, currentStock) : 0;
-    const effectiveStock = stockForPlan + incomingQty;
+    const subFrom = subFromOf[p.sku] || null;
+    const subStock = subFrom ? subFrom.reduce((t, x) => t + Math.max(0, Number(stockMap[x.sku]) || 0), 0) : 0;
+    const subIncoming = subFrom ? subFrom.reduce((t, x) => t + (Number(incomingMap[x.sku]) || 0), 0) : 0;
+    const stockForPlan = (currentStock != null ? Math.max(0, currentStock) : 0) + subStock;
+    const effectiveStock = stockForPlan + incomingQty + subIncoming;
     const demandDaily = demandMonthly / 30;
     const effectiveCoverDays = currentStock !== null && demandDaily > 0 ? Math.round(effectiveStock / demandDaily) : null;
     const effectiveCoverMonths = currentStock !== null && demandMonthly > 0 ? effectiveStock / demandMonthly : null;
@@ -2353,6 +2386,8 @@ var computeProducts = (ctx) => {
     if (mtoAuto) orderBlocked = "mto";
     const isKit = !!(bom[p.sku] && bom[p.sku].length);
     if (isKit && !orderBlocked) orderBlocked = "kit";
+    const subTo = subs[p.sku] ? { ...subs[p.sku], name: map[subs[p.sku].to]?.name || subs[p.sku].to } : null;
+    if (subTo && !orderBlocked) orderBlocked = "sub";
     const plan = calcOrderPlan({ avgMonthly: demandMonthly, stdDev, abc: p.abc, leadTime: effectiveLeadTime, leadTimeStd: lf.std, monthsToStock, seasonalityIdx, seasonalityReliable, nextMonIdx, effectiveStock, minStock, moq, pack: packSize || 1 });
     const { suggestedOrderRaw, suggestedOrderFlat, safetyStock, projectedDemand, serviceLevel, seasonalApplied } = plan;
     const suggestedOrder = orderBlocked ? 0 : plan.suggestedOrder;
@@ -2380,6 +2415,10 @@ var computeProducts = (ctx) => {
     out.orderBlocked = orderBlocked;
     out.orderMark = mark;
     out.mtoAuto = mtoAuto;
+    out.subTo = subTo;
+    out.subFrom = subFrom;
+    out.subStock = subStock;
+    out.subIncoming = subIncoming;
     out.moqWarn = orderBlocked ? null : moqWarn;
     out.isKit = isKit;
     out.kitQty = p.kitQty || 0;
@@ -2823,6 +2862,7 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
     bom: app.procBom?.kits || {},
     moqPriority: app.procSupInfo?.moq || {},
     usageMarks: app.procUsageMarks || {},
+    substitutes: app.procSubstitutes || {},
     usageBySku: usageFromSnapshots({ stockHistory: sets.stockHistory, purchaseLines, salesLines }),
     salesData,
     excludeCurrentMonth: app.excludeCurrentMonth !== false,

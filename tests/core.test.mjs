@@ -74,3 +74,18 @@ test('stock outflow: purchases count in, a mass count adjustment night is left o
   assert.deepEqual(u.A.skipped, ['2026-11-02']);
   assert.equal(u.K0, undefined); // only moved on the count night
 });
+
+test('substitutes: demand and stock move to the product ordered; the other is not ordered', async () => {
+  const { computeProducts, cleanSubstitutes } = await import('../src/core/procModel.js');
+  assert.deepEqual(cleanSubstitutes({ A: { to: 'A', type: 'replace' }, B: { to: 'C', type: 'equal' }, C: { to: 'D', type: 'equal' } }), { C: { to: 'D', type: 'equal' } });
+  const months = ['ינו-26', 'פבר-26', 'מרץ-26', 'אפר-26', 'מאי-26', 'יונ-26'];
+  const salesData = [...months.map(date => ({ sku: 'OLD', description: 'ישן', date, quantity: 10, total: 1000 })),
+    ...months.slice(4).map(date => ({ sku: 'NEW', description: 'חדש', date, quantity: 10, total: 1000 }))];
+  const base = { salesData, stockMap: { OLD: 30, NEW: 0 }, incomingMap: {}, overdueByProduct: {}, moqMap: {}, minStockMap: {}, costMap: {}, currencyMap: {}, supplierMap: {}, leadFor: () => ({ months: 2, std: 0 }), monthsToStock: 2, avgWindowMonths: 12, stockouts: {}, outliers: {}, outlierDecisions: {}, orderBlock: {}, lastSupBySku: {}, itemsExtra: {}, exchangeRates: {}, costHistory: {}, purchBySku: {}, supplierConcentration: {}, bom: {}, moqPriority: {} };
+  const plain = computeProducts(base);
+  const withSub = computeProducts({ ...base, substitutes: { OLD: { to: 'NEW', type: 'replace' } } });
+  const pNew = withSub.find(x => x.sku === 'NEW'), pOld = withSub.find(x => x.sku === 'OLD');
+  assert.equal(pOld.suggestedOrder, 0); assert.equal(pOld.orderBlocked, 'sub');
+  assert.equal(pNew.subStock, 30);
+  assert.ok(pNew.avgMonthly > plain.find(x => x.sku === 'NEW').avgMonthly); // the old model's history counts
+});

@@ -1108,7 +1108,8 @@ export const stockoutSummary = (timelines) => {
 // (older than that is a lost customer, a different conversation).
 // Regular (customer, product) pairs: bought on minMonths+ different months in the year before
 // the last purchase. Shared by "stopped buying" and "due to reorder".
-export const regularPairs = (lines = [], { now = Date.now(), minMonths = 4 } = {}) => {
+// alias: { sku: otherSku } — a product and its substitute count as one (a customer who moved to the new model didn't stop)
+export const regularPairs = (lines = [], { now = Date.now(), minMonths = 4, alias = null } = {}) => {
   const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
   const today = iso(now), yearAgo = iso(now - 365 * 86400000), lookFrom = iso(now - 730 * 86400000);
   const pairs = {}, custLast = {};
@@ -1116,7 +1117,8 @@ export const regularPairs = (lines = [], { now = Date.now(), minMonths = 4 } = {
     if (l.x || l.walkin || !l.k || !(l.q > 0) || l.d < lookFrom || l.d > today) return;
     const ck = l.cid || l.c; if (!ck) return;
     if (!custLast[ck] || l.d > custLast[ck]) custLast[ck] = l.d;
-    const p = (pairs[ck + '|' + l.k] ||= { cid: l.cid, c: l.c, k: l.k, n: l.n, days: new Set(), lines: [] });
+    const k = (alias && alias[l.k]) || l.k;
+    const p = (pairs[ck + '|' + k] ||= { cid: l.cid, c: l.c, k, n: l.n, days: new Set(), lines: [] });
     p.days.add(l.d); p.lines.push(l);
   });
   const DAY = 86400000, out = [];
