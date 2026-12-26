@@ -1571,7 +1571,7 @@ const CustomersPage = ({ requestedTab = null, onRequestedTabHandled = null, mont
 // Same numbers as the weekly email and the procurement page (buildDigest on the stored data).
 const OVERVIEW_APP_KEYS = ['procurementStock','procurementSupplier','procurementCost','procurementCurrency','exchangeRates','openOrders','procShipSupplierMap',
   'procOutlierDecisions','procurementLeadTime','procLeadAddTransit','excludeCurrentMonth','procSkipStockoutMonths','procurementMinStock','procurementCostHistory',
-  'procurementMOQ','procurementNames','prioritySyncAt','procAvgWindow','procMonthsToStock','procDefaultLeadTime','procOrderBlock','procShipPoLinks','procShipReceived','procShipDelivery','procShipExtraSups','procAlertSnooze','procOwnMadeAlertDays','procPackSize','procShipManual','procPoExclude','procPayTerms','procForecastLog','procBom','procSupInfo','custCreditLimits','custDebtNotes','custPayLog','todayDone','custPolicy','custWatch','custTagDefs'];
+  'procurementMOQ','procurementNames','prioritySyncAt','procAvgWindow','procMonthsToStock','procDefaultLeadTime','procOrderBlock','procShipPoLinks','procShipReceived','procShipDelivery','procShipExtraSups','procUsageMarks','procAlertSnooze','procOwnMadeAlertDays','procPackSize','procShipManual','procPoExclude','procPayTerms','procForecastLog','procBom','procSupInfo','custCreditLimits','custDebtNotes','custPayLog','todayDone','custPolicy','custWatch','custTagDefs'];
 const readAppState = (keys) => { const o = {}; keys.forEach(k => { let v = null; try { v = localStorage.getItem(k); } catch { /* none */ } if (v == null) return; try { o[k] = JSON.parse(v); } catch { o[k] = v; } }); return o; };
 const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpenProc, onOpenCustomer = null, onGo = null, salesLines = [], stoppedCount = 0, dueCount = 0 }) => {
   const [sets, setSets] = useState(null);
@@ -2632,6 +2632,7 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   const [itemsExtra, setItemsExtra] = useState({});
   const [familyFilter, setFamilyFilter] = useState('');
   const [outlierOnly, setOutlierOnly] = useState(false);
+  const [noCostOnly, setNoCostOnly] = useState(false); // products with no purchase price (from the head chip)
   // Daily stock snapshots written by the nightly server sync ({ days:[{ d, s:{sku:qty} }] })
   const [stockHistory, setStockHistory] = useState({ days: [] });
   // Months a product was out of stock don't count as "low demand" in its average (on by default).
@@ -2709,6 +2710,13 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   // pack size set by hand per SKU (bought in packs, sold by the unit) — { sku: n }; 1 = "not a pack" (overrides Priority)
   const [packOverride, setPackOverrideState] = useState(() => { try { return JSON.parse(localStorage.getItem('procPackSize')||'{}') || {}; } catch { return {}; } });
   const setPackSize = (sku, n) => setPackOverrideState(prev => { const next = { ...prev }; if (n == null || n === '') delete next[sku]; else next[sku] = Number(n); try { localStorage.setItem('procPackSize', JSON.stringify(next)); } catch { /* best-effort */ } return next; });
+  // products the person marked as used in production: their plan follows what leaves the stock
+  const [usageMarks, setUsageMarksState] = useState(() => { try { return JSON.parse(localStorage.getItem('procUsageMarks')||'{}') || {}; } catch { return {}; } });
+  const setUsageMark = (sku, on) => setUsageMarksState(prev => {
+    const next = { ...prev }; if (on) next[sku] = new Date().toISOString().slice(0,10); else delete next[sku];
+    try { localStorage.setItem('procUsageMarks', JSON.stringify(next)); } catch { /* best-effort */ }
+    return next;
+  });
   const [alertSnooze, setAlertSnoozeState] = useState(() => { try { return JSON.parse(localStorage.getItem('procAlertSnooze')||'{}') || {}; } catch { return {}; } });
   const setAlertSnooze = (sku, val) => setAlertSnoozeState(prev => {
     const next = { ...prev }; if (val) next[sku] = { ...val, at: new Date().toISOString().slice(0,10) }; else delete next[sku];
@@ -3478,8 +3486,8 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   // what really left the stock (incl. production use) from the nightly snapshots
   const usageBySku = useMemo(() => usageFromSnapshots({ stockHistory, purchaseLines, salesLines }), [stockHistory, purchaseLines, salesLines]);
   const moqPriority = useMemo(() => supInfo.moq || {}, [supInfo]);
-  const productsAll = useMemo(() => computeProducts({ bom: procBom, moqPriority, usageBySku, salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride }),
-    [procBom, moqPriority, usageBySku, leadFor, stockouts, skipStockoutMonths, outliers, outlierDecisions, salesData, stockMap, costMap, costHistory, minStockMap, supplierMap, moqMap, currencyMap, leadTimeMap, leadStats, leadAddTransit, monthsToStock, leadTime, incomingMap, overdueByProduct, avgWindowMonths, excludeCurrentMonth, supplierConcentration, exchangeRates, lastSupBySku, purchBySku, itemsExtra, orderBlock, packOverride]);
+  const productsAll = useMemo(() => computeProducts({ bom: procBom, moqPriority, usageBySku, salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride, usageMarks }),
+    [procBom, moqPriority, usageBySku, usageMarks, leadFor, stockouts, skipStockoutMonths, outliers, outlierDecisions, salesData, stockMap, costMap, costHistory, minStockMap, supplierMap, moqMap, currencyMap, leadTimeMap, leadStats, leadAddTransit, monthsToStock, leadTime, incomingMap, overdueByProduct, avgWindowMonths, excludeCurrentMonth, supplierConcentration, exchangeRates, lastSupBySku, purchBySku, itemsExtra, orderBlock, packOverride]);
   const products = useMemo(() => productsAll.filter(p => !p.inactive), [productsAll]);
   useEffect(() => {
     if (!jumpPending || !productsAll.length) return;
@@ -3511,6 +3519,7 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
     if (actionFilter==='order') data=data.filter(p=>p.suggestedOrder>0 && !p.ownMade);
     if (actionFilter==='late') data=data.filter(p=>p.overdue);
     if (outlierOnly) data=data.filter(p=>p.outlierPending>0);
+    if (noCostOnly) data=data.filter(p=>!(p.unitCostOriginal>0));
     if (searchTerm) data=data.filter(p=>smartMatch(p.name, searchTerm)||smartMatch(p.sku, searchTerm));
     return [...data].sort((a,b)=>{
       const va=a[sortConfig.key], vb=b[sortConfig.key];
@@ -3528,7 +3537,7 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
       const cmp = sortConfig.direction==='asc'?(va<vb?-1:va>vb?1:0):(va>vb?-1:va<vb?1:0);
       return cmp || (b.orderCost||0)-(a.orderCost||0) || (b.totalRev||0)-(a.totalRev||0);
     });
-  }, [products, productsAll, abcFilter, familyFilter, outlierOnly, riskFilter, actionFilter, searchTerm, sortConfig]);
+  }, [products, productsAll, abcFilter, familyFilter, outlierOnly, noCostOnly, riskFilter, actionFilter, searchTerm, sortConfig]);
   const outlierPendingCount = useMemo(() => products.filter(p => p.outlierPending > 0).length, [products]);
   const familyOptions = useMemo(() => {
     const m = {}; products.forEach(p => { if (Object.keys(itemsExtra).length) { const f = p.family || 'ללא משפחה'; m[f] = (m[f]||0) + 1; } });
@@ -4813,9 +4822,9 @@ const renderProductRow = (p) => {
               <h3 className={`text-sm font-bold mb-2 ${strong}`}>רכש</h3>
               <dl className="grid grid-cols-[minmax(0,13rem)_1fr] gap-x-4 gap-y-2 text-sm">
                 {p.demandNote && <><dt className={muted}>ביקוש לתכנון</dt><dd className={`font-semibold ${strong}`}>{Math.round(p.demandMonthly*10)/10} בחודש
-                  <span className={`block text-xs font-normal ${muted}`}>{p.demandNote.dir==='usage' ? `לפי מה שיצא מהמלאי (כולל ייצור) — ממוצע המכירות ${Math.round(p.avgMonthly*10)/10}` : `באמצע בין ממוצע 12 החודשים (${Math.round(p.avgMonthly*10)/10}) ל-3 החודשים האחרונים (${Math.round(p.last3Avg*10)/10})`}</span></dd></>}
+                  <span className={`block text-xs font-normal ${muted}`}>{p.demandNote.dir==='usage' ? `מסומן כחומר לייצור — לפי מה שיצא מהמלאי; ממוצע המכירות ${Math.round(p.avgMonthly*10)/10}` : `באמצע בין ממוצע 12 החודשים (${Math.round(p.avgMonthly*10)/10}) ל-3 החודשים האחרונים (${Math.round(p.last3Avg*10)/10})`}</span></dd></>}
                 {p.usage && <><dt className={muted}>יצא מהמלאי בפועל</dt><dd className={`font-semibold ${strong}`}>~{p.usage.perMonth} בחודש
-                  <span className={`block text-xs font-normal ${muted}`}>{p.usage.outflow.toLocaleString()} יח׳ ב-{p.usage.days} ימים (מתמונות המלאי הלילי), מתוכן {p.usage.sold.toLocaleString()} נמכרו{p.usage.days < 60 ? ' · נכנס לחישוב אחרי 60 ימים של נתונים' : ''}</span></dd></>}
+                  <span className={`block text-xs font-normal ${muted}`}>{p.usage.outflow.toLocaleString()} יח׳ ב-{p.usage.days} ימים (מתמונות המלאי הלילי), מתוכן {p.usage.sold.toLocaleString()} נמכרו בחשבוניות{usageMarks[p.sku] ? '' : ' · לא משפיע על ההמלצה (אפשר לסמן "נכנס לייצור" בלשונית מלאי)'}</span></dd></>}
                 {p.negativeStock != null && <><dt className={muted}>מלאי בפריוריטי</dt><dd className={`font-semibold ${isDarkMode?'text-amber-300':'text-amber-700'}`}>{p.negativeStock} <span className={`block text-xs font-normal ${muted}`}>שלילי — כנראה קליטה או ספירה שלא דווחה. בהמלצה נספר כ-0.</span></dd></>}
                 <dt className={muted}>זמן אספקה</dt><dd className={`font-semibold ${strong}`}>{p.effectiveLeadTime} ח׳{({manual:' (ידני)',computed:' (מחושב מההזמנות)','computed-few':' (מחושב מ-1–2 משלוחים — הערכה)','import-default':' (ברירת מחדל ליבוא)',global:' (כללי)'})[p.leadTimeSource]||''}</dd>
                 <dt className={muted}>מחיר קניה</dt>
@@ -4876,6 +4885,23 @@ const renderProductRow = (p) => {
           </>)}
 
           {tabOn('stock') && (<>
+            {/* Stock that left beyond what was invoiced — information only, unless the person marks the product as used in production */}
+            {(() => {
+              const u = p.usage; const on = !!usageMarks[p.sku];
+              const gap = u ? Math.round((u.outflow - u.sold) * 10) / 10 : 0;
+              if (!on && !(u && gap > 0.5)) return null;
+              return (
+                <div className={`rounded-xl px-3 py-2.5 text-sm space-y-1.5 ${card}`}>
+                  {u && <p className={muted}>ב-{u.days} הימים האחרונים יצאו מהמלאי <b className={strong}>{u.outflow.toLocaleString()}</b>, נמכרו בחשבוניות <b className={strong}>{u.sold.toLocaleString()}</b>{gap > 0.5 ? <> — הפרש <b className={strong}>{gap.toLocaleString()}</b></> : null}
+                    <span className="block text-xs">הפרש יכול לבוא מתעודות משלוח שעוד לא חויבו, רכיבי קיט, תיקוני מלאי או ייצור.{u.skipped?.length ? ` ימים של תיקון מלאי גורף (${u.skipped.map(d=>isoToDisplay(d)).join(', ')}) לא נספרו.` : ''}</span></p>}
+                  <label className={`flex items-center gap-2 text-xs font-semibold cursor-pointer ${strong}`}>
+                    <input type="checkbox" checked={on} onChange={e=>setUsageMark(p.sku, e.target.checked)}/>
+                    נכנס לייצור — לתכנן את ההזמנה לפי מה שיוצא מהמלאי{u ? ` (~${u.perMonth} בחודש)` : ''} ולא רק לפי המכירות
+                  </label>
+                  {on && u && u.days < 30 && <p className="text-xs text-amber-600">עוד אין 30 ימים של תמונות מלאי — בינתיים ההמלצה לפי המכירות.</p>}
+                </div>
+              );
+            })()}
             {/* Where the stock is: מגדל העמק / גדיש (the site keeps גדיש; Priority has the total) */}
             {(() => {
               let g = 0; try { g = Number((JSON.parse(localStorage.getItem(GADISH_KEY) || '{}') || {})[p.sku]) || 0; } catch { /* none */ }
@@ -6993,7 +7019,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
             <div className="flex flex-wrap items-center gap-2">
               <p className={`text-sm ${muted}`}>Priority · {ago}</p>
               {lastSyncJob?.status==='error' && !prioSync.busy && <button type="button" onClick={()=>onOpenSyncCenter?.()} title={lastSyncJob.error||''} className={`text-xs font-semibold px-2 py-1 rounded ${procChipCls('now', isDarkMode)}`}>הסנכרון האחרון נכשל</button>}
-              {noCost>0 && <button type="button" onClick={()=>setSettingsOpen(true)} className={`text-xs font-semibold px-2 py-1 rounded ${procChipCls('watch', isDarkMode)}`}>{noCost} מוצרים בלי מחיר קנייה</button>}
+              {noCost>0 && <button type="button" title="הצג את הרשימה" onClick={()=>{ setNoCostOnly(true); setAbcFilter('all'); setRiskFilter('all'); setActionFilter('all'); setFamilyFilter(''); setSearchTerm(''); setViewMode('products'); }} className={`text-xs font-semibold px-2 py-1 rounded ${procChipCls('watch', isDarkMode)}`}>{noCost} מוצרים בלי מחיר קנייה</button>}
               <div className="flex-1"/>
               <button type="button" onClick={()=>setSettingsOpen(true)} title={`מלאי יעד ${monthsToStock} ח׳ · זמן אספקה ${leadTime} ח׳ · בסיס ממוצע ${avgWindowMonths===0?'כל הנתונים':`${avgWindowMonths} ח׳`}`}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-sm font-semibold ${isDarkMode?'border-slate-600 text-slate-200 hover:bg-slate-700':'border-slate-200 text-slate-700 bg-white hover:bg-slate-50'}`}>
@@ -7944,6 +7970,13 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
 
       {viewMode==='products' && (
         <div className={`rounded-2xl border overflow-hidden ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
+        {noCostOnly && (
+          <div className={`px-4 py-2.5 border-b text-sm flex flex-wrap items-center gap-x-3 gap-y-1 ${isDarkMode?'bg-amber-500/10 border-amber-500/30 text-amber-100':'bg-amber-50 border-amber-200 text-amber-900'}`}>
+            <b>מוצרים בלי מחיר קנייה ({filtered.length})</b>
+            <span className="text-xs opacity-80">המחיר נלקח מחשבוניות ספק ומכרטיס הפריט בפריוריטי. בלי מחיר אין להם שווי מלאי, עלות הזמנה ורווחיות.</span>
+            <button type="button" onClick={()=>setNoCostOnly(false)} className="mr-auto text-xs font-semibold underline">הצג את כל המוצרים</button>
+          </div>
+        )}
         <div className={`px-4 py-3 border-b flex flex-wrap justify-between items-center gap-2.5 ${isDarkMode?'border-slate-700':'border-slate-100'}`}>
           <div className="flex items-center gap-2.5 flex-wrap">
             <h3 className={`text-[15px] font-bold flex items-center gap-2 ${isDarkMode?'text-white':'text-slate-800'}`}>
@@ -7962,7 +7995,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
               ))}
             </div>
             {(() => {
-              const extra = (familyFilter?1:0) + (outlierOnly?1:0);
+              const extra = (familyFilter?1:0) + (outlierOnly?1:0) + (noCostOnly?1:0);
               return (
                 <div className="relative" data-more-filters>
                   <button type="button" onClick={()=>setProdMoreOpen(v=>!v)} aria-expanded={prodMoreOpen}
@@ -7989,11 +8022,14 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
                           <input type="checkbox" checked={outlierOnly} onChange={()=>setOutlierOnly(v=>!v)}/> רק מוצרים עם עסקאות חריגות לבדיקה ({outlierPendingCount})
                         </label>
                       )}
+                      <label className={`flex items-center gap-2 text-xs font-semibold cursor-pointer ${isDarkMode?'text-slate-200':'text-slate-700'}`}>
+                        <input type="checkbox" checked={noCostOnly} onChange={()=>setNoCostOnly(v=>!v)}/> רק מוצרים בלי מחיר קנייה
+                      </label>
                       <button type="button" onClick={()=>{ setShowLegend(p=>!p); setProdMoreOpen(false); }}
                         className={`flex items-center gap-1.5 text-xs font-semibold ${isDarkMode?'text-blue-300':'text-blue-700'}`}>
                         <Info className="w-3.5 h-3.5"/> {showLegend ? 'הסתר הסבר A/B/C' : 'מה זה A/B/C ו-X/Y/Z?'}
                       </button>
-                      {extra>0 && <button type="button" onClick={()=>{ setFamilyFilter(''); setOutlierOnly(false); }} className={`text-xs underline ${isDarkMode?'text-slate-400':'text-slate-500'}`}>נקה סינון נוסף</button>}
+                      {extra>0 && <button type="button" onClick={()=>{ setFamilyFilter(''); setOutlierOnly(false); setNoCostOnly(false); }} className={`text-xs underline ${isDarkMode?'text-slate-400':'text-slate-500'}`}>נקה סינון נוסף</button>}
                     </div>
                     </>
                   )}

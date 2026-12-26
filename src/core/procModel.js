@@ -36,7 +36,7 @@ export const procChip = (p) => {
   if (p.moqWarn) return { t:`העיגול ל${p.moqWarn.by === 'moq' ? 'כמות מינימום' : 'אריזות'} מוסיף ${p.moqWarn.extra} יח׳ — ${p.moqWarn.months != null ? `מלאי ל-${p.moqWarn.months} חודשים` : 'בלי מכירות'}`, k:'watch' };
   if (p.shortNowCoveredByPO) return { t:'חסר עכשיו · מכוסה בהזמנה', k:'watch' };
   if (p.priceChangePct!=null && Math.abs(p.priceChangePct) >= 3) return { t:`מחיר קניה ${p.priceChangePct>0?'עלה':'ירד'} ${Math.abs(p.priceChangePct).toFixed(0)}%`, k: p.priceChangePct>0 ? 'watch' : 'muted' };
-  if (p.demandNote?.dir === 'usage') return { t:`נצרך גם לייצור — ~${Math.round(p.demandNote.perMonth)} בחודש (לפי המלאי)`, k:'watch' };
+  if (p.demandNote?.dir === 'usage') return { t:`מסומן כחומר לייצור — ההמלצה לפי ~${Math.round(p.demandNote.perMonth)} בחודש שיוצאים מהמלאי`, k:'watch' };
   if (p.demandNote?.dir === 'down') return { t:`מכירות בירידה — ההמלצה לפי ${Math.round(p.demandMonthly * 10) / 10} בחודש`, k:'watch' };
   if (p.demandNote?.dir === 'up') return { t:`מכירות בעלייה — ההמלצה לפי ${Math.round(p.demandMonthly * 10) / 10} בחודש`, k:'watch' };
   if (p.lifecycle === 'dying') return { t:'מכירות צונחות', k:'watch' };
@@ -68,7 +68,7 @@ export const computeProducts = (ctx) => {
   const { bom = {}, moqPriority = {} } = ctx;
   const salesData = explodeKits(ctx.salesData || [], bom);
   const moqMap = { ...moqPriority, ...(ctx.moqMap || {}) };
-  const { excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {} } = ctx;
+  const { excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {}, usageMarks = {} } = ctx;
   if (!salesData.length) return [];
   const map = {};
   salesData.forEach(row => {
@@ -280,7 +280,9 @@ export const computeProducts = (ctx) => {
     // Used in production too (raw materials): what really left the stock, from the nightly stock snapshots.
     // Applied once the snapshots cover 60+ days and the outflow is well above what was sold.
     const usage = usageBySku[p.sku] || null;
-    const usageApplied = !!(usage && usage.days >= 60 && usage.perMonth > Math.max(demandMonthly, 0.1) * 1.3);
+    // only for products the person marked "נכנס לייצור" — a gap between stock and sales has other causes too
+    // (delivery notes not invoiced yet, kit components, adjustments), so it is never assumed
+    const usageApplied = !!(usageMarks[p.sku] && usage && usage.days >= 30 && usage.perMonth > demandMonthly);
     if (usageApplied) { demandMonthly = usage.perMonth; demandNote = { dir: 'usage', perMonth: usage.perMonth }; }
 
     // ── Effective lead time: per-supplier override if set, else the global slider ──
@@ -466,29 +468,55 @@ export const importSuppliersOf = (purchaseLines = []) => {
   purchaseLines.forEach(l => { if (l.s && l.cur && l.cur !== 'ILS' && l.cur !== 'ש"ח') set.add(l.s); });
   return set;
 };
-// What really left the stock per item between the first and the last nightly snapshot:
-// balance at the start + supplier invoices in between − balance at the end. For raw materials this
-// includes what went into production (Priority has no production reporting here). Only items with a
-// sensible balance at both ends are measured.
+// What really left the stock per item, from the nightly snapshots (only changes are stored):
+// per night, balance before + supplier invoices that day − balance after. For a raw material this
+// includes what went into production (Priority has no production reporting here).
+// Nights where hundreds of items jump with no sale or purchase behind them (a stock count / mass
+// adjustment posted in Priority) are left out, so a count correction never looks like usage.
+// Only items with a sensible balance at both ends are measured.
 export const usageFromSnapshots = ({ stockHistory, purchaseLines = [], salesLines = [] } = {}) => {
   const days = (stockHistory?.days || []).slice().sort((a, b) => a.d < b.d ? -1 : 1);
   if (days.length < 2) return {};
   const d0 = days[0].d, d1 = days[days.length - 1].d;
-  const span = Math.round((Date.parse(d1) - Date.parse(d0)) / 86400000);
+  const fullSpan = Math.round((Date.parse(d1) - Date.parse(d0)) / 86400000);
+  if (fullSpan < 14) return {};
+  // purchases / sales per night: bucket i = (days[i-1].d, days[i].d]
+  const dates = days.map(x => x.d);
+  const bucketOf = (d) => { if (!(d > d0 && d <= d1)) return -1; let lo = 1, hi = dates.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (dates[m] < d) lo = m + 1; else hi = m; } return lo; };
+  const inB = [], soldB = [];
+  purchaseLines.forEach(l => { if (l.junk || !l.k) return; const i = bucketOf(l.d); if (i < 0) return; (inB[i] ||= {})[l.k] = (inB[i][l.k] || 0) + (l.q || 0); });
+  salesLines.forEach(l => { if (l.x || !l.k) return; const i = bucketOf(l.d); if (i < 0) return; (soldB[i] ||= {})[l.k] = (soldB[i][l.k] || 0) + (l.q || 0); });
+  // pass 1: how many items moved with nothing behind them, per night
+  const unexplained = [];
+  { const cur = { ...days[0].s };
+    for (let i = 1; i < days.length; i++) {
+      let n = 0; const ch = days[i].s || {}, inn = inB[i] || {}, sold = soldB[i] || {};
+      for (const k of Object.keys(ch)) { if (Math.abs((cur[k] || 0) + (inn[k] || 0) - (sold[k] || 0) - ch[k]) > 0.5) n++; }
+      Object.assign(cur, ch); unexplained[i] = n;
+    } }
+  const sorted = unexplained.slice(1).sort((a, b) => a - b);
+  const median = sorted.length ? sorted[sorted.length >> 1] : 0;
+  const skip = new Set(); for (let i = 1; i < days.length; i++) if (unexplained[i] >= 50 && unexplained[i] > median * 4) skip.add(i);
+  // pass 2: outflow per item over the nights that count
+  const start = { ...days[0].s }, cur = { ...days[0].s }, outQ = {}, soldQ = {};
+  let span = fullSpan; const skipped = [];
+  for (let i = 1; i < days.length; i++) {
+    const ch = days[i].s || {};
+    if (skip.has(i)) { span -= Math.round((Date.parse(days[i].d) - Date.parse(days[i - 1].d)) / 86400000); skipped.push(days[i].d); Object.assign(cur, ch); continue; }
+    const inn = inB[i] || {}, sold = soldB[i] || {};
+    const ks = new Set([...Object.keys(ch), ...Object.keys(inn)]);
+    for (const k of ks) { const before = cur[k] || 0, after = k in ch ? ch[k] : before; outQ[k] = (outQ[k] || 0) + before + (inn[k] || 0) - after; }
+    for (const [k, q] of Object.entries(sold)) soldQ[k] = (soldQ[k] || 0) + q;
+    Object.assign(cur, ch);
+  }
   if (span < 14) return {};
-  const start = { ...days[0].s }, end = {};
-  days.forEach(day => Object.assign(end, day.s));
-  const inQ = {}, soldQ = {};
-  purchaseLines.forEach(l => { if (!l.junk && l.k && l.d > d0 && l.d <= d1) inQ[l.k] = (inQ[l.k] || 0) + (l.q || 0); });
-  salesLines.forEach(l => { if (!l.x && l.k && l.d > d0 && l.d <= d1) soldQ[l.k] = (soldQ[l.k] || 0) + (l.q || 0); });
   const out = {};
   Object.keys(start).forEach(k => {
-    const s0 = start[k], s1 = end[k];
-    if (!(s0 >= 0) || !(s1 >= 0)) return;
-    const outflow = s0 + (inQ[k] || 0) - s1;
+    if (!(start[k] >= 0) || !(cur[k] >= 0)) return;
+    const outflow = outQ[k] || 0;
     if (!(outflow > 0)) return;
     out[k] = { days: span, from: d0, to: d1, outflow: Math.round(outflow * 100) / 100, sold: Math.round((soldQ[k] || 0) * 100) / 100,
-      perMonth: Math.round(outflow / span * 30 * 10) / 10 };
+      perMonth: Math.round(outflow / span * 30 * 10) / 10, skipped };
   });
   return out;
 };

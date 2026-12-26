@@ -487,7 +487,7 @@ const SITE_URL = 'https://orrg1.github.io/Doron-Gates-Sells/';
 async function digestData() {
   const app = await readState(['procurementStock', 'procurementSupplier', 'procurementCost', 'procurementCurrency', 'exchangeRates', 'openOrders', 'procShipSupplierMap',
     'procOutlierDecisions', 'procurementLeadTime', 'procLeadAddTransit', 'excludeCurrentMonth', 'procSkipStockoutMonths', 'procurementMinStock', 'procurementCostHistory',
-    'procurementMOQ', 'procurementNames', 'prioritySyncAt', 'procAvgWindow', 'procMonthsToStock', 'procDefaultLeadTime', 'procOrderBlock', 'procShipPoLinks', 'procShipReceived', 'procShipDelivery', 'procShipExtraSups', 'procAlertSnooze', 'procOwnMadeAlertDays', 'procPackSize', 'whGadish', 'whGadishDays', 'procShipManual', 'procPoExclude', 'procBom', 'procSupInfo', 'procPayTerms', 'custCreditLimits', 'custDebtNotes', 'custPayLog', 'custPolicy', 'custWatch']);
+    'procurementMOQ', 'procurementNames', 'prioritySyncAt', 'procAvgWindow', 'procMonthsToStock', 'procDefaultLeadTime', 'procOrderBlock', 'procShipPoLinks', 'procShipReceived', 'procShipDelivery', 'procShipExtraSups', 'procUsageMarks', 'procAlertSnooze', 'procOwnMadeAlertDays', 'procPackSize', 'whGadish', 'whGadishDays', 'procShipManual', 'procPoExclude', 'procBom', 'procSupInfo', 'procPayTerms', 'custCreditLimits', 'custDebtNotes', 'custPayLog', 'custPolicy', 'custWatch']);
   const sets: Record<string, unknown> = {};
   for (const k of ['procSalesLines', 'procPurchaseLines', 'procShipments', 'stockHistory', 'procPoMeta', 'procItemsExtra', 'dashboardSalesData', 'custDebts']) sets[k] = await readDataset(k);
   // The email looks back at most ~2 years (12-month averages, a year-ago week, the trend year) — older invoice

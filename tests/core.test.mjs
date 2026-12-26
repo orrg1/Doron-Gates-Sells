@@ -55,3 +55,22 @@ test('morning email status line', () => {
   const h = renderStatusRow({ lastOk: '2026-12-26T10:00:00Z', quotaPct: 22.4, expiryDays: 9, warn: ['בדיקה'] });
   assert.match(h, /22%/); assert.match(h, /9/); assert.match(h, /בדיקה/);
 });
+
+test('stock outflow: purchases count in, a mass count adjustment night is left out', async () => {
+  const { usageFromSnapshots } = await import('../src/core/procModel.js');
+  const s0 = {}; for (let i = 0; i < 120; i++) s0['K' + i] = 10; s0.A = 20;
+  const adj = {}; for (let i = 0; i < 120; i++) adj['K' + i] = 7; // the count: 120 items drop with no sale
+  const days = [
+    { d: '2026-10-01', s: s0 },
+    { d: '2026-10-15', s: { A: 15 } },
+    { d: '2026-11-01', s: { A: 25 } },  // +20 bought, 10 left
+    { d: '2026-11-02', s: { ...adj, A: 5 } }, // count night: A also corrected −20 → not usage
+    { d: '2026-11-30', s: { A: 2 } },
+  ];
+  const purchaseLines = [{ k: 'A', d: '2026-10-20', q: 20 }];
+  const salesLines = [{ k: 'A', d: '2026-10-10', q: 3 }];
+  const u = usageFromSnapshots({ stockHistory: { days }, purchaseLines, salesLines });
+  assert.equal(u.A.outflow, 5 + 10 + 3); // 20→15, 15+20→25, 5→2 ; the −20 of the count night skipped
+  assert.deepEqual(u.A.skipped, ['2026-11-02']);
+  assert.equal(u.K0, undefined); // only moved on the count night
+});

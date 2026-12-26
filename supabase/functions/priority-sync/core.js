@@ -2119,7 +2119,7 @@ var procChip = (p) => {
   if (p.moqWarn) return { t: `\u05D4\u05E2\u05D9\u05D2\u05D5\u05DC \u05DC${p.moqWarn.by === "moq" ? "\u05DB\u05DE\u05D5\u05EA \u05DE\u05D9\u05E0\u05D9\u05DE\u05D5\u05DD" : "\u05D0\u05E8\u05D9\u05D6\u05D5\u05EA"} \u05DE\u05D5\u05E1\u05D9\u05E3 ${p.moqWarn.extra} \u05D9\u05D7\u05F3 \u2014 ${p.moqWarn.months != null ? `\u05DE\u05DC\u05D0\u05D9 \u05DC-${p.moqWarn.months} \u05D7\u05D5\u05D3\u05E9\u05D9\u05DD` : "\u05D1\u05DC\u05D9 \u05DE\u05DB\u05D9\u05E8\u05D5\u05EA"}`, k: "watch" };
   if (p.shortNowCoveredByPO) return { t: "\u05D7\u05E1\u05E8 \u05E2\u05DB\u05E9\u05D9\u05D5 \xB7 \u05DE\u05DB\u05D5\u05E1\u05D4 \u05D1\u05D4\u05D6\u05DE\u05E0\u05D4", k: "watch" };
   if (p.priceChangePct != null && Math.abs(p.priceChangePct) >= 3) return { t: `\u05DE\u05D7\u05D9\u05E8 \u05E7\u05E0\u05D9\u05D4 ${p.priceChangePct > 0 ? "\u05E2\u05DC\u05D4" : "\u05D9\u05E8\u05D3"} ${Math.abs(p.priceChangePct).toFixed(0)}%`, k: p.priceChangePct > 0 ? "watch" : "muted" };
-  if (p.demandNote?.dir === "usage") return { t: `\u05E0\u05E6\u05E8\u05DA \u05D2\u05DD \u05DC\u05D9\u05D9\u05E6\u05D5\u05E8 \u2014 ~${Math.round(p.demandNote.perMonth)} \u05D1\u05D7\u05D5\u05D3\u05E9 (\u05DC\u05E4\u05D9 \u05D4\u05DE\u05DC\u05D0\u05D9)`, k: "watch" };
+  if (p.demandNote?.dir === "usage") return { t: `\u05DE\u05E1\u05D5\u05DE\u05DF \u05DB\u05D7\u05D5\u05DE\u05E8 \u05DC\u05D9\u05D9\u05E6\u05D5\u05E8 \u2014 \u05D4\u05D4\u05DE\u05DC\u05E6\u05D4 \u05DC\u05E4\u05D9 ~${Math.round(p.demandNote.perMonth)} \u05D1\u05D7\u05D5\u05D3\u05E9 \u05E9\u05D9\u05D5\u05E6\u05D0\u05D9\u05DD \u05DE\u05D4\u05DE\u05DC\u05D0\u05D9`, k: "watch" };
   if (p.demandNote?.dir === "down") return { t: `\u05DE\u05DB\u05D9\u05E8\u05D5\u05EA \u05D1\u05D9\u05E8\u05D9\u05D3\u05D4 \u2014 \u05D4\u05D4\u05DE\u05DC\u05E6\u05D4 \u05DC\u05E4\u05D9 ${Math.round(p.demandMonthly * 10) / 10} \u05D1\u05D7\u05D5\u05D3\u05E9`, k: "watch" };
   if (p.demandNote?.dir === "up") return { t: `\u05DE\u05DB\u05D9\u05E8\u05D5\u05EA \u05D1\u05E2\u05DC\u05D9\u05D9\u05D4 \u2014 \u05D4\u05D4\u05DE\u05DC\u05E6\u05D4 \u05DC\u05E4\u05D9 ${Math.round(p.demandMonthly * 10) / 10} \u05D1\u05D7\u05D5\u05D3\u05E9`, k: "watch" };
   if (p.lifecycle === "dying") return { t: "\u05DE\u05DB\u05D9\u05E8\u05D5\u05EA \u05E6\u05D5\u05E0\u05D7\u05D5\u05EA", k: "watch" };
@@ -2145,7 +2145,7 @@ var computeProducts = (ctx) => {
   const { bom = {}, moqPriority = {} } = ctx;
   const salesData = explodeKits(ctx.salesData || [], bom);
   const moqMap = { ...moqPriority, ...ctx.moqMap || {} };
-  const { excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {} } = ctx;
+  const { excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {}, usageMarks = {} } = ctx;
   if (!salesData.length) return [];
   const map = {};
   salesData.forEach((row) => {
@@ -2326,7 +2326,7 @@ var computeProducts = (ctx) => {
       }
     }
     const usage = usageBySku[p.sku] || null;
-    const usageApplied = !!(usage && usage.days >= 60 && usage.perMonth > Math.max(demandMonthly, 0.1) * 1.3);
+    const usageApplied = !!(usageMarks[p.sku] && usage && usage.days >= 30 && usage.perMonth > demandMonthly);
     if (usageApplied) {
       demandMonthly = usage.perMonth;
       demandNote = { dir: "usage", perMonth: usage.perMonth };
@@ -2535,22 +2535,74 @@ var usageFromSnapshots = ({ stockHistory, purchaseLines = [], salesLines = [] } 
   const days = (stockHistory?.days || []).slice().sort((a, b) => a.d < b.d ? -1 : 1);
   if (days.length < 2) return {};
   const d0 = days[0].d, d1 = days[days.length - 1].d;
-  const span = Math.round((Date.parse(d1) - Date.parse(d0)) / 864e5);
-  if (span < 14) return {};
-  const start = { ...days[0].s }, end = {};
-  days.forEach((day) => Object.assign(end, day.s));
-  const inQ = {}, soldQ = {};
+  const fullSpan = Math.round((Date.parse(d1) - Date.parse(d0)) / 864e5);
+  if (fullSpan < 14) return {};
+  const dates = days.map((x) => x.d);
+  const bucketOf2 = (d) => {
+    if (!(d > d0 && d <= d1)) return -1;
+    let lo = 1, hi = dates.length - 1;
+    while (lo < hi) {
+      const m = lo + hi >> 1;
+      if (dates[m] < d) lo = m + 1;
+      else hi = m;
+    }
+    return lo;
+  };
+  const inB = [], soldB = [];
   purchaseLines.forEach((l) => {
-    if (!l.junk && l.k && l.d > d0 && l.d <= d1) inQ[l.k] = (inQ[l.k] || 0) + (l.q || 0);
+    if (l.junk || !l.k) return;
+    const i = bucketOf2(l.d);
+    if (i < 0) return;
+    (inB[i] ||= {})[l.k] = (inB[i][l.k] || 0) + (l.q || 0);
   });
   salesLines.forEach((l) => {
-    if (!l.x && l.k && l.d > d0 && l.d <= d1) soldQ[l.k] = (soldQ[l.k] || 0) + (l.q || 0);
+    if (l.x || !l.k) return;
+    const i = bucketOf2(l.d);
+    if (i < 0) return;
+    (soldB[i] ||= {})[l.k] = (soldB[i][l.k] || 0) + (l.q || 0);
   });
+  const unexplained = [];
+  {
+    const cur2 = { ...days[0].s };
+    for (let i = 1; i < days.length; i++) {
+      let n = 0;
+      const ch = days[i].s || {}, inn = inB[i] || {}, sold = soldB[i] || {};
+      for (const k of Object.keys(ch)) {
+        if (Math.abs((cur2[k] || 0) + (inn[k] || 0) - (sold[k] || 0) - ch[k]) > 0.5) n++;
+      }
+      Object.assign(cur2, ch);
+      unexplained[i] = n;
+    }
+  }
+  const sorted = unexplained.slice(1).sort((a, b) => a - b);
+  const median3 = sorted.length ? sorted[sorted.length >> 1] : 0;
+  const skip = /* @__PURE__ */ new Set();
+  for (let i = 1; i < days.length; i++) if (unexplained[i] >= 50 && unexplained[i] > median3 * 4) skip.add(i);
+  const start = { ...days[0].s }, cur = { ...days[0].s }, outQ = {}, soldQ = {};
+  let span = fullSpan;
+  const skipped = [];
+  for (let i = 1; i < days.length; i++) {
+    const ch = days[i].s || {};
+    if (skip.has(i)) {
+      span -= Math.round((Date.parse(days[i].d) - Date.parse(days[i - 1].d)) / 864e5);
+      skipped.push(days[i].d);
+      Object.assign(cur, ch);
+      continue;
+    }
+    const inn = inB[i] || {}, sold = soldB[i] || {};
+    const ks = /* @__PURE__ */ new Set([...Object.keys(ch), ...Object.keys(inn)]);
+    for (const k of ks) {
+      const before = cur[k] || 0, after = k in ch ? ch[k] : before;
+      outQ[k] = (outQ[k] || 0) + before + (inn[k] || 0) - after;
+    }
+    for (const [k, q] of Object.entries(sold)) soldQ[k] = (soldQ[k] || 0) + q;
+    Object.assign(cur, ch);
+  }
+  if (span < 14) return {};
   const out = {};
   Object.keys(start).forEach((k) => {
-    const s0 = start[k], s1 = end[k];
-    if (!(s0 >= 0) || !(s1 >= 0)) return;
-    const outflow = s0 + (inQ[k] || 0) - s1;
+    if (!(start[k] >= 0) || !(cur[k] >= 0)) return;
+    const outflow = outQ[k] || 0;
     if (!(outflow > 0)) return;
     out[k] = {
       days: span,
@@ -2558,7 +2610,8 @@ var usageFromSnapshots = ({ stockHistory, purchaseLines = [], salesLines = [] } 
       to: d1,
       outflow: Math.round(outflow * 100) / 100,
       sold: Math.round((soldQ[k] || 0) * 100) / 100,
-      perMonth: Math.round(outflow / span * 30 * 10) / 10
+      perMonth: Math.round(outflow / span * 30 * 10) / 10,
+      skipped
     };
   });
   return out;
@@ -2769,6 +2822,7 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
   const productsAll = computeProducts({
     bom: app.procBom?.kits || {},
     moqPriority: app.procSupInfo?.moq || {},
+    usageMarks: app.procUsageMarks || {},
     usageBySku: usageFromSnapshots({ stockHistory: sets.stockHistory, purchaseLines, salesLines }),
     salesData,
     excludeCurrentMonth: app.excludeCurrentMonth !== false,
