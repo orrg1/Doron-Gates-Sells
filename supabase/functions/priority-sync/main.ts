@@ -777,6 +777,13 @@ Deno.serve(async (req) => {
       const r = await createJob({ parts, label, trigger: 'manual', by: caller, months: body.months != null ? Number(body.months) : undefined });
       return json({ id: r.job.id, existing: r.existing });
     }
+    // read-only lookup: which forms are open to the API (names only) — for finding a form by its name
+    if (action === 'meta-search') {
+      const { text } = await priorityGet('$metadata');
+      const all = [...text.matchAll(/<EntitySet\s+Name="([^"]+)"/g)].map(m => m[1]);
+      let re: RegExp; try { re = new RegExp(String(body.q || '.'), 'i'); } catch { return json({ error: 'bad pattern' }, 400); }
+      return json({ total: all.length, match: all.filter(n => re.test(n)) });
+    }
     if (action === 'auth-clear') {
       if (caller === 'scheduler') return json({ error: 'not allowed' }, 403);
       await writeState({ priorityAuthBlocked: null });
