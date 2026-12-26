@@ -1859,7 +1859,8 @@ var shortIls = (v) => {
 var buildTasks = (d, { done = {}, today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10), notes = {} } = {}) => {
   if (!d) return { tasks: [], hidden: 0 };
   const out = [];
-  const add = (t) => out.push(t);
+  const CUST_TAB = { hold: "debt", collect: "debt", policy: "debt", watch: "marks", vip: "summary" };
+  const add = (t) => out.push(t.cust && !t.go ? { ...t, go: { to: "cust", id: t.cust, tab: CUST_TAB[t.kind] || "summary" }, hint: t.hint || `\u05E4\u05D5\u05EA\u05D7 \u05D0\u05EA \u05DB\u05E8\u05D8\u05D9\u05E1 \u05D4\u05DC\u05E7\u05D5\u05D7${CUST_TAB[t.kind] === "debt" ? " \u2014 \u05D7\u05D5\u05D1 \u05D5\u05D2\u05D1\u05D9\u05D9\u05D4" : CUST_TAB[t.kind] === "marks" ? " \u2014 \u05E1\u05D9\u05DE\u05D5\u05E0\u05D9\u05DD \u05D5\u05DE\u05E2\u05E7\u05D1" : ""}` } : t);
   (d.custEvents || []).forEach((e) => {
     if (e.kind === "policy") add({
       key: `pol:${e.cid}:${e.inv}`,
@@ -1908,6 +1909,8 @@ var buildTasks = (d, { done = {}, today = (/* @__PURE__ */ new Date()).toISOStri
     kind: "order",
     value: s.value || 0,
     view: "schedule",
+    go: { to: "vendor", name: s.name },
+    hint: `\u05E4\u05D5\u05EA\u05D7 \u05D0\u05EA \u05E2\u05DE\u05D5\u05D3 \u05D4\u05E1\u05E4\u05E7 ${s.name} \u2014 \u05DB\u05DE\u05D5\u05D9\u05D5\u05EA \u05DC\u05D4\u05D6\u05DE\u05E0\u05D4 \u05D5\u05D3\u05E3 \u05D4\u05D6\u05DE\u05E0\u05D4`,
     title: s.name,
     sub: `${s.n} \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD${s.now ? ` \xB7 ${s.now} \u05D3\u05D7\u05D5\u05E4\u05D9\u05DD` : ""}${s.value ? ` \xB7 \u2248 ${shortIls(s.value)}` : ""}`
   }));
@@ -1916,6 +1919,8 @@ var buildTasks = (d, { done = {}, today = (/* @__PURE__ */ new Date()).toISOStri
     kind: "make",
     value: 0,
     view: "suppliers",
+    go: { to: "vendor", name: "\u05D9\u05D9\u05E6\u05D5\u05E8 \u05E2\u05E6\u05DE\u05D9" },
+    hint: "\u05E4\u05D5\u05EA\u05D7 \u05D0\u05EA \u05E8\u05E9\u05D9\u05DE\u05EA \u05D4\u05D9\u05D9\u05E6\u05D5\u05E8 \u05D4\u05E2\u05E6\u05DE\u05D9",
     title: "\u05D9\u05D9\u05E6\u05D5\u05E8 \u05E2\u05E6\u05DE\u05D9",
     sub: `${d.toMakeUrgent ?? d.toMakeNow} \u05DE\u05D5\u05E6\u05E8\u05D9\u05DD \u05D3\u05D7\u05D5\u05E4\u05D9\u05DD \u05DE\u05EA\u05D5\u05DA ${d.toMake}`
   });
@@ -1924,6 +1929,8 @@ var buildTasks = (d, { done = {}, today = (/* @__PURE__ */ new Date()).toISOStri
     kind: "receive",
     value: 0,
     view: "shipments",
+    go: { to: "ship", id: x.id },
+    hint: "\u05E4\u05D5\u05EA\u05D7 \u05D0\u05EA \u05D4\u05DE\u05E9\u05DC\u05D5\u05D7 \u05D4\u05D6\u05D4",
     title: `\u05DC\u05EA\u05D0\u05DD \u05D4\u05D5\u05D1\u05DC\u05D4 \u2014 ${x.sup || ""}`,
     sub: `${x.cont || x.file || ""} \u05D1\u05E0\u05DE\u05DC`
   }));
@@ -1932,6 +1939,8 @@ var buildTasks = (d, { done = {}, today = (/* @__PURE__ */ new Date()).toISOStri
     kind: "receive",
     value: 0,
     view: "shipments",
+    go: { to: "ship", id: x.id },
+    hint: "\u05E4\u05D5\u05EA\u05D7 \u05D0\u05EA \u05D4\u05DE\u05E9\u05DC\u05D5\u05D7 \u05D4\u05D6\u05D4",
     title: `\u05DE\u05D2\u05D9\u05E2 \u05D4\u05E9\u05D1\u05D5\u05E2 \u2014 ${x.sup || ""}`,
     sub: `${x.cont || x.file || ""} \xB7 ${x.days <= 0 ? "\u05D4\u05D9\u05D5\u05DD" : `\u05D1\u05E2\u05D5\u05D3 ${x.days} \u05D9\u05DE\u05D9\u05DD`}`
   }));
@@ -1940,6 +1949,8 @@ var buildTasks = (d, { done = {}, today = (/* @__PURE__ */ new Date()).toISOStri
     kind: "receive",
     value: 0,
     view: "shipments",
+    go: { to: "ship", id: x.id },
+    hint: "\u05E4\u05D5\u05EA\u05D7 \u05D0\u05EA \u05D4\u05DE\u05E9\u05DC\u05D5\u05D7 \u05D4\u05D6\u05D4",
     title: `\u05DE\u05E9\u05DC\u05D5\u05D7 \u05D9\u05D3\u05E0\u05D9 \u05E9\u05E2\u05D1\u05E8 \u05DE\u05D5\u05E2\u05D3\u05D5 \u2014 ${x.sup || ""}`,
     sub: `${x.carrier || ""} ${x.track || ""} \xB7 \u05D4\u05D9\u05D4 \u05D0\u05DE\u05D5\u05E8 \u05DC\u05D4\u05D2\u05D9\u05E2 \u05DC\u05E4\u05E0\u05D9 ${x.days} \u05D9\u05DE\u05D9\u05DD`
   }));
@@ -1948,6 +1959,8 @@ var buildTasks = (d, { done = {}, today = (/* @__PURE__ */ new Date()).toISOStri
     kind: "late",
     value: s.value || 0,
     view: "orders",
+    go: { to: "orders", sup: s.name, late: true },
+    hint: `\u05E4\u05D5\u05EA\u05D7 \u05D0\u05EA \u05D4\u05D4\u05D6\u05DE\u05E0\u05D5\u05EA \u05D4\u05E4\u05EA\u05D5\u05D7\u05D5\u05EA \u05E9\u05DC ${s.name}`,
     title: s.name,
     sub: `${s.lines} \u05E9\u05D5\u05E8\u05D5\u05EA \u05D1\u05D0\u05D9\u05D7\u05D5\u05E8 \xB7 \u05E2\u05D3 ${s.maxDays} \u05D9\u05DE\u05D9\u05DD${s.est ? " (\u05DE\u05E9\u05D5\u05E2\u05E8)" : ""}`
   }));
@@ -1956,6 +1969,8 @@ var buildTasks = (d, { done = {}, today = (/* @__PURE__ */ new Date()).toISOStri
     kind: "check",
     value: 0,
     view: "orders",
+    go: { to: "orders", po: x.po, k: x.k },
+    hint: `\u05E4\u05D5\u05EA\u05D7 \u05D0\u05EA \u05D4\u05D6\u05DE\u05E0\u05D4 ${x.po}`,
     title: `\u05DE\u05D5\u05E6\u05E8 \u05DC\u05D0 \u05E4\u05E2\u05D9\u05DC \u05D1\u05D4\u05D6\u05DE\u05E0\u05D4 ${x.po}`,
     sub: `${x.name || x.k} \xB7 ${x.sup || ""}`
   }));
@@ -1964,6 +1979,8 @@ var buildTasks = (d, { done = {}, today = (/* @__PURE__ */ new Date()).toISOStri
     kind: "check",
     value: 0,
     view: "orders",
+    go: { to: "orders", po: x.po, k: x.k },
+    hint: `\u05E4\u05D5\u05EA\u05D7 \u05D0\u05EA \u05D4\u05D6\u05DE\u05E0\u05D4 ${x.po}`,
     title: `\u05D4\u05D6\u05DE\u05E0\u05D4 \u05EA\u05E7\u05D5\u05E2\u05D4 ${x.po}`,
     sub: `${x.name || x.k} \xB7 \u05E4\u05EA\u05D5\u05D7\u05D4 ${x.days} \u05D9\u05DE\u05D9\u05DD \u05D1\u05DC\u05D9 \u05DE\u05E9\u05DC\u05D5\u05D7`
   }));
@@ -1973,13 +1990,16 @@ var buildTasks = (d, { done = {}, today = (/* @__PURE__ */ new Date()).toISOStri
     value: 0,
     title: "\u05D7\u05D5\u05D1\u05D5\u05EA \u05D1\u05E0\u05D9 \u05D9\u05D5\u05EA\u05E8 \u05DE\u05E9\u05E0\u05D4",
     sub: `${d.debts.ancient.n} \u05DC\u05E7\u05D5\u05D7\u05D5\u05EA \xB7 ${shortIls(d.debts.ancient.value)} \u2014 \u05D7\u05D5\u05D1 \u05D0\u05D1\u05D5\u05D3 \u05D0\u05D5 \u05D7\u05E9\u05D1\u05D5\u05E0\u05D9\u05EA \u05E9\u05DC\u05D0 \u05E0\u05E1\u05D2\u05E8\u05D4 \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9?`,
-    tab: "debts"
+    tab: "debts",
+    hint: "\u05E4\u05D5\u05EA\u05D7 \u05D0\u05EA \u05D4\u05D7\u05D5\u05D1\u05D5\u05EA \u05D5\u05D4\u05D2\u05D1\u05D9\u05D9\u05D4"
   });
   (d.priceUps || []).slice(0, 5).forEach((x) => add({
     key: `price:${x.k}:${x.d}`,
     kind: "check",
     value: 0,
     view: "prices",
+    go: { to: "sku", k: x.k },
+    hint: "\u05E4\u05D5\u05EA\u05D7 \u05D0\u05EA \u05DB\u05E8\u05D8\u05D9\u05E1 \u05D4\u05DE\u05D5\u05E6\u05E8 \u2014 \u05D4\u05D9\u05E1\u05D8\u05D5\u05E8\u05D9\u05D9\u05EA \u05DE\u05D7\u05D9\u05E8\u05D9\u05DD",
     title: `\u05D4\u05EA\u05D9\u05D9\u05E7\u05E8\u05D5\u05EA \u2014 ${x.name}`,
     sub: `${x.s || ""} \xB7 ${x.pct != null ? `+${Math.round(x.pct)}%` : ""}`
   }));

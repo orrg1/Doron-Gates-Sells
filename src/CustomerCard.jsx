@@ -41,7 +41,7 @@ function Sparkline({ points, height = 36, color = '#3b82f6', ref2 = null }) {
   );
 }
 
-export default function CustomerCard({ id, onClose, isDarkMode, salesLines = [], customers = {}, stoppedPairs = [], idbGet, onOpenProduct, onOpenDebts }) {
+export default function CustomerCard({ id, onClose, isDarkMode, salesLines = [], customers = {}, stoppedPairs = [], idbGet, onOpenProduct, onOpenDebts, initialTab = 'summary' }) {
   const [debts, setDebts] = useState(null);
   const [notes, setNotes] = useState(() => readLS('custDebtNotes', {}));
   const [limits, setLimits] = useState(() => readLS('custCreditLimits', {}));
@@ -51,7 +51,7 @@ export default function CustomerCard({ id, onClose, isDarkMode, salesLines = [],
   const [calls, setCalls] = useState(() => readLS('custCallLog', {}));
   const [contacts, setContacts] = useState(() => { const c = readLS('custContactsCache', {})[id]; return c && Array.isArray(c.people) && Date.now() - Date.parse(c.at) < 30 * 864e5 ? c : null; });
   const [contactsMsg, setContactsMsg] = useState('');
-  const [tab, setTab] = useState('summary');
+  const [tab, setTab] = useState(initialTab || 'summary');
   const [openSku, setOpenSku] = useState(null);
   const [openInv, setOpenInv] = useState(null);
   const [newCall, setNewCall] = useState('');

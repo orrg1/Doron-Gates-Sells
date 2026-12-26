@@ -1572,7 +1572,7 @@ const OVERVIEW_APP_KEYS = ['procurementStock','procurementSupplier','procurement
   'procOutlierDecisions','procurementLeadTime','procLeadAddTransit','excludeCurrentMonth','procSkipStockoutMonths','procurementMinStock','procurementCostHistory',
   'procurementMOQ','procurementNames','prioritySyncAt','procAvgWindow','procMonthsToStock','procDefaultLeadTime','procOrderBlock','procShipPoLinks','procShipReceived','procShipDelivery','procShipExtraSups','procAlertSnooze','procOwnMadeAlertDays','procPackSize','procShipManual','procPoExclude','procPayTerms','procForecastLog','procBom','procSupInfo','custCreditLimits','custDebtNotes','custPayLog','todayDone','custPolicy','custWatch','custTagDefs'];
 const readAppState = (keys) => { const o = {}; keys.forEach(k => { let v = null; try { v = localStorage.getItem(k); } catch { /* none */ } if (v == null) return; try { o[k] = JSON.parse(v); } catch { o[k] = v; } }); return o; };
-const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpenProc, onOpenCustomer = null, salesLines = [], stoppedCount = 0, dueCount = 0 }) => {
+const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpenProc, onOpenCustomer = null, onGo = null, salesLines = [], stoppedCount = 0, dueCount = 0 }) => {
   const [sets, setSets] = useState(null);
   const [openMove, setOpenMove] = useState(null);
   const [marksAt, setMarksAt] = useState(0); // bumps after a shipment is marked here → the digest re-reads the marks
@@ -1721,13 +1721,13 @@ const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpen
   const nowShown = showAllTasks ? nowTasks : nowTasks.slice(0, LIMIT);
   const laterShown = showAllTasks ? laterTasks : laterTasks.slice(0, Math.max(0, LIMIT - nowShown.length));
   const hiddenCount = taskList.length - nowShown.length - laterShown.length;
-  const goTask = (t) => { if (t.cust && onOpenCustomer) onOpenCustomer(t.cust); else if (t.view) onOpenProc(t.view); else if (t.tab) setActiveTab(t.tab); };
+  const goTask = (t) => { if (t.go && onGo) onGo(t.go, t.view); else if (t.cust && onOpenCustomer) onOpenCustomer(t.cust); else if (t.view) onOpenProc(t.view); else if (t.tab) setActiveTab(t.tab); };
   // counts that are not tasks of their own → a row of shortcuts under the list (only what isn't zero)
   const shortcuts = actions.filter(a => ['truck', 'price', 'due', 'stop', 'gadish', 'clothing', 'count'].includes(a.k) && typeof a.v === 'number' && a.v > 0);
   const taskRow = (t) => (
     <li key={t.key} className={`group px-4 py-2.5 flex items-center gap-3 ${hover}`}>
       <span className="w-1 self-stretch rounded-full shrink-0" style={{ background: toneDot[KIND[t.kind]?.tone || 'ok'] }} />
-      <button type="button" onClick={() => goTask(t)} className="flex-1 min-w-0 text-right">
+      <button type="button" onClick={() => goTask(t)} title={t.hint || ''} className="flex-1 min-w-0 text-right">
         <span className={`block text-sm font-semibold truncate ${strong}`}>{t.title}</span>
         <span className={`block text-xs truncate ${muted}`}><span className="font-semibold">{KIND[t.kind]?.label}</span>{t.sub ? ` · ${t.sub}` : ''}</span>
       </button>
@@ -2582,7 +2582,7 @@ const containerLinks = (contText) => {
   });
 };
 
-const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWarehouses = null, sharedSalesLines = null, cardRequest = null, isVisible = true, onShowPage = null, requestedView = null, onRequestedViewHandled, onOpenSyncCenter, onSalesLinesChange, onCustomersChange, salesData: salesDataRaw, suppliersData = [], onOpenSupplierAnalytics, isDarkMode, apiKey, costMap, setCostMap, currencyMap, setCurrencyMap, exchangeRates, jumpTo, onJumpToSales, excludeCurrentMonth, otherSources = [] }) => {
+const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWarehouses = null, sharedSalesLines = null, cardRequest = null, isVisible = true, onShowPage = null, requestedFocus = null, requestedView = null, onRequestedViewHandled, onOpenSyncCenter, onSalesLinesChange, onCustomersChange, salesData: salesDataRaw, suppliersData = [], onOpenSupplierAnalytics, isDarkMode, apiKey, costMap, setCostMap, currencyMap, setCurrencyMap, exchangeRates, jumpTo, onJumpToSales, excludeCurrentMonth, otherSources = [] }) => {
   const [stockMap, setStockMap] = useState(() => { try { return JSON.parse(localStorage.getItem('procurementStock')||'{}'); } catch { return {}; } });
   // SKU → product name, captured from the inventory file. Needed so items
   // that are in stock but never appear in sales can still be shown by name
@@ -3059,6 +3059,8 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   const ordersEnriched = useMemo(() => enrichOrders({ openOrders, currencyMap, exchangeRates, costMap, leadFor, shipByPo: shipLinks.shipByPo, exclude: poExclude, inactiveSkus: inactiveSet }), [openOrders, currencyMap, exchangeRates, costMap, leadFor, shipLinks, poExclude, inactiveSet]);
   const overdueOrders = useMemo(() => ordersEnriched.filter(o=>o.isOverdue), [ordersEnriched]);
   const [showOverdueOnly, setShowOverdueOnly] = useState(false);
+  // one thing asked for from another screen (the overview's tasks): a shipment, a supplier's orders, one PO line
+  const [procFocus, setProcFocus] = useState(null);
   // Per product: how much of what's "on the way" is actually late.
   const overdueByProduct = useMemo(() => overdueByProductOf(ordersEnriched), [ordersEnriched]);
   const ordersBlockedCurrencies = useMemo(() => [...new Set(ordersEnriched.filter(o=>o.costCurrencyBlocked).map(o=>o.costCurrencyBlocked))], [ordersEnriched]);
@@ -3136,6 +3138,14 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   const setViewMode = useCallback((v) => startViewTransition(() => setViewModeNow(v)), []);
   // A view asked for from another screen (overview cards)
   useEffect(() => { if (!requestedView) return; setViewMode(requestedView); onRequestedViewHandled?.(); }, [requestedView]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!requestedFocus?.view) return; setViewMode(requestedFocus.view); setProcFocus(requestedFocus); if (requestedFocus.view === 'orders') setShowOverdueOnly(false); window.scrollTo?.({ top: 0 }); }, [requestedFocus]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (procFocus && procFocus.view !== viewMode) setProcFocus(null); }, [viewMode]); // eslint-disable-line react-hooks/exhaustive-deps
+  const focusBanner = (text) => (
+    <div className={`flex flex-wrap items-center gap-2 px-4 py-2.5 rounded-xl border text-sm ${isDarkMode?'bg-blue-500/10 border-blue-500/30 text-blue-100':'bg-blue-50 border-blue-200 text-blue-900'}`}>
+      <Filter className="w-4 h-4 shrink-0"/><span className="font-semibold">{text}</span>
+      <button type="button" onClick={()=>setProcFocus(null)} className="mr-auto text-xs font-bold underline">הצג הכל</button>
+    </div>
+  );
   const [expandedSuppliers, setExpandedSuppliers] = useState(new Set());
 
   const toggleSupplier = (name) => setExpandedSuppliers(prev => {
@@ -3210,7 +3220,11 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   };
 
   const sortedOpenOrders = useMemo(() => {
-    const base = showOverdueOnly ? ordersEnriched.filter(o=>o.isOverdue) : ordersEnriched;
+    let base = showOverdueOnly ? ordersEnriched.filter(o=>o.isOverdue) : ordersEnriched;
+    if (procFocus?.view === 'orders') {
+      if (procFocus.po) base = base.filter(o => String(o.poNumber) === String(procFocus.po) && (!procFocus.k || String(o.productKey) === String(procFocus.k)));
+      else if (procFocus.sup) base = base.filter(o => o.supplier === procFocus.sup);
+    }
     if (!ordersSortConfig.key) return base;
     return [...base].sort((a,b) => {
       const va = a[ordersSortConfig.key] ?? '', vb = b[ordersSortConfig.key] ?? '';
@@ -3219,7 +3233,7 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
       else cmp = String(va).localeCompare(String(vb), 'he');
       return ordersSortConfig.direction === 'asc' ? cmp : -cmp;
     });
-  }, [ordersEnriched, ordersSortConfig, showOverdueOnly]);
+  }, [ordersEnriched, ordersSortConfig, showOverdueOnly, procFocus]);
 
   const saveStock = (key, val) => {
     const n = parseFloat(val);
@@ -6546,7 +6560,8 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
             </div>
           );
         })()}
-        {sortRows('ships', shipmentsEnriched.filter(x => shipFilter==='all' ? true : shipFilter==='active' ? x.stage.idx<=2 : shipFilter==='open' ? x.stage.idx<2 : shipFilter==='port' ? x.stage.idx===2 : shipFilter==='done' ? x.stage.idx===3 : true), { stage: s => s.stage.idx, delayDays: s => s.delayDays || null }).map(s => {
+        {procFocus?.view==='shipments' && focusBanner(`מציג משלוח אחד${(() => { const f = shipmentsEnriched.find(x => x.id === procFocus.ship); return f ? ` — ${f.sups?.join(', ') || f.sup || ''} ${f.cont || f.file || ''}` : ' (לא נמצא — אולי כבר נסגר)'; })()}`)}
+        {sortRows('ships', shipmentsEnriched.filter(x => procFocus?.view==='shipments' ? x.id === procFocus.ship : shipFilter==='all' ? true : shipFilter==='active' ? x.stage.idx<=2 : shipFilter==='open' ? x.stage.idx<2 : shipFilter==='port' ? x.stage.idx===2 : shipFilter==='done' ? x.stage.idx===3 : true), { stage: s => s.stage.idx, delayDays: s => s.delayDays || null }).map(s => {
           const orders = s.sups.length ? ordersEnriched.filter(o => s.sups.includes(o.supplier)) : [];
           const supPos = [...new Set(orders.map(o => o.poNumber).filter(Boolean))].sort();
           const linkedPos = shipLinks.byShip[s.id] || [];
@@ -7074,6 +7089,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
       {/* ══ OPEN ORDERS VIEW ══ */}
       {viewMode==='orders' && (
         <div className="space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-300">
+          {procFocus?.view==='orders' && focusBanner(procFocus.po ? `מציג את הזמנה ${procFocus.po}${procFocus.k ? ` · מק״ט ${procFocus.k}` : ''} (${sortedOpenOrders.length} שורות)` : `מציג את ההזמנות הפתוחות של ${procFocus.sup} (${sortedOpenOrders.length} שורות)`)}
 
           {/* Header + Add button */}
           <div className={`p-5 rounded-2xl border flex items-center justify-between gap-3 flex-wrap ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-100'}`}>
@@ -8405,7 +8421,12 @@ const App = ({ access = { full: true, areas: [] } }) => {
   const requestPrioritySync = () => { setSyncCenterOpen(true); setIsMobileMenuOpen(false); };
   useEffect(() => { idbGet('priorityCustomers').then(v => { if (v && typeof v === 'object') setPriorityCustomers(v); }).catch(() => {}); }, []);
   // the customer card (CustomerCard.jsx) — opens from anywhere
-  const [custCardId, setCustCardId] = useState(null);
+  const [custCardId, setCustCardIdRaw] = useState(null);
+  const [custCardTab, setCustCardTab] = useState('summary');
+  const setCustCardId = useCallback((id, tab = 'summary') => { setCustCardTab(typeof tab === 'string' ? tab : 'summary'); setCustCardIdRaw(id); }, []);
+  const [procFocusReq, setProcFocusReq] = useState(null); // {view, ship?|sup?|po?,k?, ts} — open one thing in procurement
+  const [backToOverview, setBackToOverview] = useState(false); // came here from the overview's task list
+
   // customer policy / tags (set in the card) — re-read when the card closes, shown on the lists
   const [custMarksVer, setCustMarksVer] = useState(0);
   const custMarks = useMemo(() => { try { return { pol: JSON.parse(localStorage.getItem('custPolicy') || '{}') || {}, tags: JSON.parse(localStorage.getItem('custTagDefs') || 'null') }; } catch { return { pol: {}, tags: null }; } }, [custMarksVer]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -9756,7 +9777,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
         {(full ? [['overview','סקירה'],['sales','מכירות'],['customers','לקוחות'],['procurement','רכש'],['stockcount','ספירה']] : navItems.map(n => [n.id, n.label])).map(([id,short])=>{
           const item = navItems.find(n=>n.id===id); if (!item) return null; const on = activeTab===id;
           return (
-            <button key={id} type="button" aria-current={on?'page':undefined} onClick={()=>{setActiveTab(id);resetFilters();}}
+            <button key={id} type="button" aria-current={on?'page':undefined} onClick={()=>{setActiveTab(id);resetFilters();setBackToOverview(false);}}
               className={`flex-1 flex flex-col items-center justify-center gap-0.5 min-h-[56px] text-[11px] font-semibold ${on?(isDarkMode?'text-white':'text-slate-900'):(isDarkMode?'text-slate-500':'text-slate-500')}`}>
               <item.icon className={`w-5 h-5 ${on?'text-blue-600':''}`}/>{short}
             </button>
@@ -9791,7 +9812,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
             {item.group && item.group !== navItems[i-1]?.group && (isSidebarCollapsed
               ? <div className="mx-3 my-2 border-t border-white/10" />
               : <p className="px-2.5 pt-4 pb-1 text-[10px] font-bold tracking-wider text-slate-500">{item.group}</p>)}
-            <button onClick={()=>{setActiveTab(item.id);resetFilters();setIsMobileMenuOpen(false);}} aria-current={activeTab===item.id?'page':undefined} title={isSidebarCollapsed?item.label:undefined}
+            <button onClick={()=>{setActiveTab(item.id);resetFilters();setIsMobileMenuOpen(false);setBackToOverview(false);}} aria-current={activeTab===item.id?'page':undefined} title={isSidebarCollapsed?item.label:undefined}
               className={`relative w-full flex items-center gap-3 px-2.5 py-2 rounded-lg transition-colors duration-150 ${isSidebarCollapsed?'justify-center':''} ${activeTab===item.id?'bg-white/10 text-white':'text-slate-400 hover:bg-white/5 hover:text-slate-200'}`}>
               {activeTab===item.id && <span className="absolute right-0 top-1.5 bottom-1.5 w-[3px] rounded-l bg-blue-400" />}
               <item.icon className={`w-[18px] h-[18px] shrink-0 ${activeTab===item.id?'text-blue-300':''}`}/>
@@ -9931,8 +9952,24 @@ const App = ({ access = { full: true, areas: [] } }) => {
             </div>
           )}
           {/* Overview */}
+          {backToOverview && activeTab!=='overview' && (
+            <button type="button" onClick={()=>{ setBackToOverview(false); setActiveTab('overview'); }}
+              className={`mb-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold border shadow-sm ${isDarkMode?'bg-slate-800 border-slate-600 text-blue-200 hover:bg-slate-700':'bg-white border-slate-200 text-blue-700 hover:bg-slate-50'}`}>
+              → חזרה ל"היום שלי"
+            </button>
+          )}
           {activeTab==='overview' && (
-            <OverviewPage isDarkMode={isDarkMode} setActiveTab={setActiveTab} onOpenCustomers={(v)=>{ openCustomers(v); setActiveTab('customers'); }} onOpenProc={(v)=>{ setProcView(v); setActiveTab('procurement'); }} onOpenCustomer={setCustCardId} salesLines={procSalesLines} stoppedCount={stoppedPairs.length} dueCount={duePairs.length}/>
+            <OverviewPage isDarkMode={isDarkMode} setActiveTab={setActiveTab} onOpenCustomers={(v)=>{ openCustomers(v); setActiveTab('customers'); }} onOpenProc={(v)=>{ setProcView(v); setActiveTab('procurement'); }} onOpenCustomer={setCustCardId} salesLines={procSalesLines} stoppedCount={stoppedPairs.length} dueCount={duePairs.length}
+              onGo={(go, view) => {
+                // the overview's task list: open the exact thing the row is about
+                if (go.to === 'cust') { setCustCardId(String(go.id), go.tab); return; }
+                if (go.to === 'sku') { openProductCard(go.k); return; }
+                setBackToOverview(true);
+                if (go.to === 'vendor') { jumpToVendor(go.name); return; }
+                if (go.to === 'ship') { setProcFocusReq({ view: 'shipments', ship: go.id, ts: Date.now() }); setActiveTab('procurement'); return; }
+                if (go.to === 'orders') { setProcFocusReq({ view: 'orders', sup: go.sup || null, po: go.po || null, k: go.k || null, ts: Date.now() }); setActiveTab('procurement'); return; }
+                if (view) { setProcView(view); setActiveTab('procurement'); }
+              }}/>
           )}
 
           {/* Customers — one area, four sections */}
@@ -9970,14 +10007,14 @@ const App = ({ access = { full: true, areas: [] } }) => {
           {/* Procurement Planning */}
           {(activeTab==='procurement' || procMounted) && (
             <div style={activeTab==='procurement' ? undefined : { display:'none' }}>
-            <ProcurementPageMemo onOpenCustomer={setCustCardId} customerCards={priorityCustomers} onOpenWarehouses={openWarehouses} sharedSalesLines={procSalesLinesRaw} cardRequest={cardReq} isVisible={activeTab==='procurement'} onShowPage={()=>setActiveTab('procurement')} requestedView={procView} onRequestedViewHandled={()=>setProcView(null)} onOpenSyncCenter={requestPrioritySync} onSalesLinesChange={setProcSalesLines} onCustomersChange={setPriorityCustomers} salesData={salesFileData} suppliersData={suppliersData} onOpenSupplierAnalytics={()=>setActiveTab('suppliers')} isDarkMode={isDarkMode} apiKey={apiKey} costMap={costMap} setCostMap={setCostMap} currencyMap={currencyMap} setCurrencyMap={setCurrencyMap} exchangeRates={exchangeRates} jumpTo={procurementJumpTo} onJumpToSales={jumpToSales} excludeCurrentMonth={excludeCurrentMonth} otherSources={otherSources} />
+            <ProcurementPageMemo onOpenCustomer={setCustCardId} customerCards={priorityCustomers} onOpenWarehouses={openWarehouses} sharedSalesLines={procSalesLinesRaw} cardRequest={cardReq} isVisible={activeTab==='procurement'} onShowPage={()=>setActiveTab('procurement')} requestedView={procView} onRequestedViewHandled={()=>setProcView(null)} requestedFocus={procFocusReq} onOpenSyncCenter={requestPrioritySync} onSalesLinesChange={setProcSalesLines} onCustomersChange={setPriorityCustomers} salesData={salesFileData} suppliersData={suppliersData} onOpenSupplierAnalytics={()=>setActiveTab('suppliers')} isDarkMode={isDarkMode} apiKey={apiKey} costMap={costMap} setCostMap={setCostMap} currencyMap={currencyMap} setCurrencyMap={setCurrencyMap} exchangeRates={exchangeRates} jumpTo={procurementJumpTo} onJumpToSales={jumpToSales} excludeCurrentMonth={excludeCurrentMonth} otherSources={otherSources} />
             </div>
           )}
 
           {/* Summary */}
           {activeTab==='stockcount' && <StockCountPage isDarkMode={isDarkMode}/>}
           {activeTab==='yearcount' && <React.Suspense fallback={<div className="py-20 text-center"><Loader2 className="w-7 h-7 animate-spin inline"/></div>}><YearCountPage isDarkMode={isDarkMode} full={full} idbGet={idbGet}/></React.Suspense>}
-          {custCardId && full && <React.Suspense fallback={null}><CustomerCard id={custCardId} onClose={()=>{ setCustCardId(null); setCustMarksVer(v=>v+1); }} isDarkMode={isDarkMode} salesLines={procSalesLines} customers={priorityCustomers} stoppedPairs={stoppedPairs} idbGet={idbGet}
+          {custCardId && full && <React.Suspense fallback={null}><CustomerCard key={`${custCardId}|${custCardTab}`} initialTab={custCardTab} id={custCardId} onClose={()=>{ setCustCardId(null); setCustMarksVer(v=>v+1); }} isDarkMode={isDarkMode} salesLines={procSalesLines} customers={priorityCustomers} stoppedPairs={stoppedPairs} idbGet={idbGet}
             onOpenProduct={(sku)=>{ setCustCardId(null); openProductCard(sku); }} onOpenDebts={()=>{ setCustCardId(null); setCustSection('debts'); setActiveTab('customers'); }}/></React.Suspense>}
           {activeTab==='clothing' && <ClothingPage isDarkMode={isDarkMode}/>}
           {activeTab==='warehouses' && <GadishPage isDarkMode={isDarkMode} full={full} salesAvgDaily={gadishAvgDaily} costOf={full ? gadishCostOf : null} onOpenCard={full ? openProductCard : null}/>}
