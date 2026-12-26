@@ -3967,9 +3967,10 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   // image — the only reliable way to get correct Hebrew/RTL text into a PDF
   // without embedding a custom font.
   const generatePDFReport = async () => {
-    if (!window.jspdf || !window.html2canvas) { alert('הספריות הדרושות עדיין נטענות — נסה שוב בעוד רגע.'); return; }
     setPdfGenerating(true);
     try {
+      // bundled with the site, loaded only when a report is made (no outside CDN)
+      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([import('html2canvas'), import('jspdf')]);
       const criticalItems = products.filter(p=>p.risk==='critical').sort((a,b)=>(b.orderCost||0)-(a.orderCost||0)).slice(0,15);
       const lowItems = products.filter(p=>p.risk==='low').sort((a,b)=>(b.orderCost||0)-(a.orderCost||0)).slice(0,15);
       const topSuppliers = supplierGroups.filter(g=>g.totalUnits>0).slice(0,8);
@@ -4023,10 +4024,9 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
       `;
       document.body.appendChild(container);
 
-      const canvas = await window.html2canvas(container, { scale: 2, backgroundColor: '#ffffff' });
+      const canvas = await html2canvas(container, { scale: 2, backgroundColor: '#ffffff' });
       document.body.removeChild(container);
 
-      const { jsPDF } = window.jspdf;
       const pdf = new jsPDF('p', 'mm', 'a4');
       const pageWidth = 210, pageHeight = 297;
       const imgWidth = pageWidth;
@@ -8851,38 +8851,9 @@ const App = ({ access = { full: true, areas: [] } }) => {
   useEffect(() => installResizableColumns(), []); // drag column edges in every table
   useEffect(() => installMobileTables(), []); // phones: wide tables become cards
 
-  // XLSX + ExcelJS loader
+  // Excel library is bundled (imported at the top) — nothing to load from outside
   useEffect(() => {
     if (window.XLSX) setXlsxLoaded(true);
-    else {
-      const s = document.createElement('script');
-      s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
-      s.async = true; s.onload = () => setXlsxLoaded(true);
-      document.body.appendChild(s);
-    }
-    // Pre-load ExcelJS so the procurement export is instant
-    if (!window.ExcelJS) {
-      const s2 = document.createElement('script');
-      s2.src = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
-      s2.async = true;
-      document.body.appendChild(s2);
-    }
-    // jsPDF for the manager PDF report
-    if (!window.jspdf) {
-      const s3 = document.createElement('script');
-      s3.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
-      s3.async = true;
-      document.body.appendChild(s3);
-    }
-    // html2canvas — jsPDF's built-in fonts have no Hebrew glyphs, so the PDF
-    // report is built by rendering a styled HTML element and rasterizing it
-    // into the PDF as an image instead, which preserves Hebrew/RTL correctly.
-    if (!window.html2canvas) {
-      const s4 = document.createElement('script');
-      s4.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js';
-      s4.async = true;
-      document.body.appendChild(s4);
-    }
   }, []);
 
   // Dates

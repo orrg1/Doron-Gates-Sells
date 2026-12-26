@@ -1,0 +1,57 @@
+// Core checks that run before every deploy (npm test). Pure logic only — no network, no browser.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { countedOf, countRows, needsRecount, itemMatcher, num } from '../src/core/yearCount.js';
+import { renderStatusRow } from '../src/core/digest.js';
+
+// every core module must at least load (a broken import would break the site and the server)
+test('core modules load', async () => {
+  for (const m of ['aiTools', 'customers', 'data', 'debts', 'digest', 'priorityPull', 'procModel', 'server', 'tasks', 'warehouse', 'yearCount']) {
+    await import(`../src/core/${m}.js`);
+  }
+});
+
+test('year count: entries add up, recount replaces, deleted ignored', () => {
+  const c = countedOf([
+    { k: 'A', qty: 3, by: 'x', at: '1' }, { k: 'A', qty: 2, by: 'y', at: '2' },
+    { k: 'B', qty: 5, by: 'x', at: '1' }, { k: 'B', qty: 4, round: 2, by: 'x', at: '3' },
+    { k: 'C', qty: 9, by: 'x', at: '1', deleted: true },
+  ]);
+  assert.equal(c.A.qty, 5); assert.equal(c.A.n, 2);
+  assert.equal(c.B.qty, 4); assert.equal(c.B.round, 2); assert.equal(c.B.first, 5);
+  assert.equal(c.C, undefined);
+});
+
+test('year count: difference, value, manual override', () => {
+  const rows = countRows({
+    items: [{ k: 'A' }, { k: 'B', final_qty: 7 }, { k: 'N' }],
+    book: { A: { book: 10, cost: 50 }, B: { book: 5, cost: 10 }, N: { book: -5, cost: 100 } },
+    entries: [{ k: 'A', qty: 8 }, { k: 'B', qty: 1 }, { k: 'N', qty: 3 }],
+  });
+  const [a, b, n] = rows;
+  assert.equal(a.diff, -2); assert.equal(a.value, -100);
+  assert.equal(b.counted, 7); assert.equal(b.override, true);
+  assert.equal(n.diff, 8); assert.equal(n.value, 800); // negative stock in the system: the gap includes the fix
+});
+
+test('year count: recount suggestion thresholds', () => {
+  assert.equal(needsRecount({ counted: 8, book: 10, diff: -2, value: -1000, round: 1 }), true);
+  assert.equal(needsRecount({ counted: 8, book: 10, diff: -2, value: -100, round: 1 }), false); // small money
+  assert.equal(needsRecount({ counted: 8, book: 10, diff: -2, value: -1000, round: 2 }), false); // already recounted
+});
+
+test('year count: search by code, words, wildcard, barcode', () => {
+  const it = { k: 'BEN-624', n: 'קיט וולף', barcode: '800123' };
+  assert.ok(itemMatcher('ben-624')(it));
+  assert.ok(itemMatcher('קיט וולף')(it));
+  assert.ok(itemMatcher('ben*24')(it));
+  assert.ok(itemMatcher('800123')(it));
+  assert.ok(!itemMatcher('xyz')(it));
+  assert.equal(num('1,250'), 1250); assert.equal(num(''), null);
+});
+
+test('morning email status line', () => {
+  assert.equal(renderStatusRow(null), '');
+  const h = renderStatusRow({ lastOk: '2026-12-26T10:00:00Z', quotaPct: 22.4, expiryDays: 9, warn: ['בדיקה'] });
+  assert.match(h, /22%/); assert.match(h, /9/); assert.match(h, /בדיקה/);
+});
