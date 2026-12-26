@@ -2095,8 +2095,10 @@ const SkuLink = ({ sku, children, className = '', title }) => {
 // ── Selling prices in the product drawer: live from Priority (src/itemPrices.js) ──
 const curSym = (c) => { const t = String(c || '').trim(); return !t || /ש"?ח|ILS|NIS|₪/i.test(t) ? '₪' : t === 'דולר' ? '$' : t; };
 const fmtPrice = (v, c) => v == null ? '—' : `${curSym(c)}${Number(v).toLocaleString('he-IL', { maximumFractionDigits: 2 })}`;
-const ItemPricesPanel = ({ sku, unitCost, isDarkMode }) => {
-  const [st, setSt] = useState({ loading: true, err: '', data: null });
+const ItemPricesPanel = ({ sku, unitCost, isDarkMode, buyers = null }) => {
+  // loaded from Priority only when asked (it counts towards the quota, and a card opens far more often than prices are needed)
+  const [st, setSt] = useState({ loading: false, err: '', data: null });
+  const [asked, setAsked] = useState(false);
   const [custs, setCusts] = useState({ loading: false, err: '', map: null, at: null });
   const [showAll, setShowAll] = useState(false);
   const [openPl, setOpenPl] = useState(null);
@@ -2110,15 +2112,29 @@ const ItemPricesPanel = ({ sku, unitCost, isDarkMode }) => {
     try { const r = await fetchCustomersByPriceList({ idbGet, idbSet, force }); setCusts({ loading: false, err: '', map: r.map, at: r.at }); }
     catch (e) { setCusts(c => ({ ...c, loading: false, err: e.message })); }
   }, []);
-  useEffect(() => { setShowAll(false); setOpenPl(null); load(); }, [load]);
+  useEffect(() => { setShowAll(false); setOpenPl(null); setAsked(false); setSt({ loading: false, err: '', data: null }); }, [sku]);
+  const ask = () => { setAsked(true); load(); };
   useEffect(() => { if (st.data?.lists?.length && !custs.map && !custs.loading && !custs.err) loadCusts(); }, [st.data, custs.map, custs.loading, custs.err, loadCusts]);
   const muted = isDarkMode ? 'text-slate-400' : 'text-slate-500', strong = isDarkMode ? 'text-white' : 'text-slate-900';
   const box = isDarkMode ? 'border-slate-700' : 'border-slate-200';
   const margin = (price, cur) => (unitCost > 0 && price > 0 && curSym(cur) === '₪') ? Math.round((1 - unitCost / price) * 100) : null;
   const marginTag = (price, cur, block = false) => { const m = margin(price, cur); return m == null ? null : <span className={`${block ? 'block text-[10px] font-normal' : 'text-[11px]'} ${m < 15 ? (isDarkMode?'text-red-300':'text-red-600') : muted}`}>{block ? '' : ' · '}רווח {m}%</span>; };
   const d = st.data;
-  const lists = d ? (showAll ? d.lists : d.lists.filter(x => x.approved)) : [];
-  const hidden = d ? d.lists.length - d.lists.filter(x => x.approved).length : 0;
+  const relevant = (x) => !!(buyers && custs.map?.[x.pl]?.some(n => buyers.has(n)));
+  const ranked = d ? [...d.lists].sort((a, b) => (relevant(b) - relevant(a)) || (b.approved - a.approved)) : [];
+  const base = ranked.filter(x => x.approved && (!buyers || !custs.map || relevant(x)));
+  const lists = showAll ? ranked : base;
+  const hidden = d ? ranked.length - base.length : 0;
+  const nets = d ? d.lists.filter(x => x.approved).map(x => ({ x, v: x.net ?? x.price, m: margin(x.net ?? x.price, x.cur) })).filter(o => o.v > 0) : [];
+  const lowM = nets.filter(o => o.m != null && o.m < 15).sort((a, b) => a.m - b.m);
+  const vmin = nets.length ? Math.min(...nets.map(o => o.v)) : null, vmax = nets.length ? Math.max(...nets.map(o => o.v)) : null;
+  if (!asked) return (
+    <section className="flex flex-wrap items-center gap-2">
+      <h3 className={`text-sm font-bold ${strong}`}>מחירי מכירה</h3>
+      <span className={`text-xs ${muted}`}>מחיר בסיס, מחירוני לקוח ומחירים מיוחדים — נקרא מפריוריטי</span>
+      <button type="button" onClick={ask} className={`mr-auto px-3 py-1.5 rounded-lg border text-xs font-semibold ${isDarkMode?'border-slate-600 text-slate-200 hover:bg-slate-700':'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}>הצג מחירי מכירה</button>
+    </section>
+  );
   return (
     <section>
       <h3 className={`text-sm font-bold mb-1 flex items-center gap-2 ${strong}`}>מחירי מכירה
@@ -2136,6 +2152,13 @@ const ItemPricesPanel = ({ sku, unitCost, isDarkMode }) => {
                 </div>))}
               </div>
             : <p className={`text-xs ${muted}`}>אין מחיר בסיס בכרטיס הפריט.</p>}
+          {d.lists.length > 0 && (
+            <p className={`text-xs ${muted}`}>
+              {d.lists.filter(x=>x.approved).length} מחירונים{vmin != null ? <> · <b className={strong}>{fmtPrice(vmin)}–{fmtPrice(vmax)}</b></> : null}{d.custPrices.length ? ` · ${d.custPrices.length} מחירים מיוחדים` : ''}
+              {lowM.length > 0 && <span className={`block font-semibold ${isDarkMode?'text-red-300':'text-red-600'}`}>⚠ {lowM.slice(0, 3).map(o => `${o.x.name}: רווח ${o.m}%`).join(' · ')}{lowM.length > 3 ? ` ועוד ${lowM.length - 3}` : ''}</span>}
+              {buyers && custs.map && <span className="block">מוצגים קודם המחירונים של לקוחות שקנו את המוצר בשנה האחרונה</span>}
+            </p>
+          )}
           {d.lists.length > 0 ? (
             <div className={`border rounded-lg overflow-hidden ${box}`}>
               <div className={`grid gap-2 px-3 py-1.5 text-[11px] font-semibold ${isDarkMode?'bg-slate-900/60 text-slate-400':'bg-slate-50 text-slate-500'}`} style={{gridTemplateColumns:'minmax(0,1fr) 72px 44px 80px 64px'}}>
@@ -2161,7 +2184,7 @@ const ItemPricesPanel = ({ sku, unitCost, isDarkMode }) => {
                   </div>
                 );
               })}
-              {hidden > 0 && <button type="button" onClick={()=>setShowAll(v=>!v)} className={`w-full text-right px-3 py-1.5 text-[11px] border-t ${box} ${isDarkMode?'text-blue-300':'text-blue-700'}`}>{showAll ? 'הסתר מחירונים לא מאושרים' : `הצג גם ${hidden} מחירונים לא מאושרים`}</button>}
+              {hidden > 0 && <button type="button" onClick={()=>setShowAll(v=>!v)} className={`w-full text-right px-3 py-1.5 text-[11px] border-t ${box} ${isDarkMode?'text-blue-300':'text-blue-700'}`}>{showAll ? 'הצג רק את הרלוונטיים' : `הצג עוד ${hidden} מחירונים (לקוחות שלא קנו את המוצר / לא מאושרים)`}</button>}
             </div>
           ) : <p className={`text-xs ${muted}`}>הפריט לא מופיע באף מחירון לקוח.</p>}
           {custs.err && <p className={`text-[11px] ${muted}`}>שיוך הלקוחות למחירונים לא נטען: {custs.err} <button type="button" onClick={()=>loadCusts(true)} className="underline">נסה שוב</button></p>}
@@ -2916,6 +2939,8 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   const [actionFilter, setActionFilter] = useState('all');
   // Product whose details drawer is open (by key), or null
   const [drawerKey, setDrawerKey] = useState(null);
+  const [drawerTab, setDrawerTab] = useState('overview');
+  useEffect(() => { if (!drawerKey) setDrawerTab('overview'); }, [drawerKey]);
   // Planning settings panel (uploads + parameters) — collapsed by default once
   // inventory files exist, so the page opens on "what to do", not on setup.
   const [settingsOpen, setSettingsOpen] = useState(() => { try { if (window.matchMedia?.('(max-width: 639px)').matches || localStorage.getItem('prioritySyncAt')) return false; const sl = JSON.parse(localStorage.getItem('procurementInvSlots')||'null'); return !(sl && (sl.product || sl.masterCard)); } catch { return true; } });
@@ -4337,22 +4362,112 @@ const renderProductRow = (p) => {
       { label: 'חסר', value: `${need.toLocaleString()} יח׳` },
       ...(p.moq || p.packSize > 1 ? [{ label: `אחרי עיגול ${[p.moq ? `למינימום הזמנה (${p.moq})` : '', p.packSize > 1 ? `לאריזות של ${p.packSize}` : ''].filter(Boolean).join(' ו')}`, value: `${p.suggestedOrder.toLocaleString()} יח׳${p.packSize > 1 ? ` (${packText(p, p.suggestedOrder).slice(2)})` : ''}`, total:true }] : [{ label: 'להזמין', value: `${p.suggestedOrder.toLocaleString()} יח׳`, total:true }]),
     ];
+    // ── the product card: a fixed head (name, status, key numbers, tabs) + four tabs ──
+    const sLines = linesBySku[p.sku] || linesBySku[p.key] || [];
+    const back90 = new Date(Date.now() - 90*DAY_MS).toISOString().slice(0,10);
+    const sale90 = sLines.reduce((a, l) => (l.d >= back90 && l.q > 0 && l.v > 0) ? { q: a.q + l.q, v: a.v + l.v } : a, { q: 0, v: 0 });
+    const avgSale = sale90.q >= 2 ? sale90.v / sale90.q : null;
+    const marginPct = avgSale && p.unitCost > 0 ? Math.round((1 - p.unitCost / avgSale) * 100) : null;
+    const plFlag = priceCheckRows.find(r => r.k === (p.sku || p.key));
+    const navList = filtered.filter(x => !x.isGroup && x.key);
+    const navIdx = navList.findIndex(x => x.key === p.key);
+    const goNav = (d) => { const n = navList[navIdx + d]; if (n) setDrawerKey(n.key); };
+    const kitParts = procBom[p.sku] || null;
+    const usedIn = Object.entries(procBom).filter(([, parts]) => parts.some(c => c.k === p.sku)).map(([k, parts]) => ({ k, q: parts.find(c => c.k === p.sku)?.q || 1, name: productsAll.find(x => x.sku === k)?.name || k }));
+    const supCodes = Object.entries(supInfo.supPart || {}).map(([sup, m]) => ({ sup, code: m?.[p.sku] })).filter(x => x.code);
+    const tabs = [['overview','סקירה'],['sales','מכירות ולקוחות'],['purch','רכש'],['stock','מלאי']];
+    const tabOn = (t) => drawerTab === t;
+    const keyNums = [
+      ['מלאי', p.currentStock == null ? '—' : `${Math.round(p.currentStock).toLocaleString()}`, p.currentStock != null && p.currentStock <= 0],
+      ['בדרך', p.incomingQty ? `${Math.round(p.incomingQty).toLocaleString()}` : '—', false],
+      ['מספיק ל-', p.effectiveCoverDays != null ? `${p.effectiveCoverDays} יום` : '—', p.effectiveCoverDays != null && p.effectiveCoverDays < 30],
+      ['בחודש (ממוצע)', p.demandMonthly != null ? `${Math.round(p.demandMonthly * 10) / 10}` : (p.avgMonthly != null ? `${Math.round(p.avgMonthly * 10) / 10}` : '—'), false],
+      ['מחיר קנייה', p.unitCostOriginal != null ? formatUnitCost(p.unitCostOriginal, p.currency) : '—', false],
+      ['רווח גולמי', marginPct != null ? `${marginPct}%` : '—', marginPct != null && marginPct < 15],
+    ];
+    // one chart: units sold per month (this year vs a year earlier), stock at month end, the forecast ahead
+    const chartData = (() => {
+      const byYm = {};
+      if (sLines.length) sLines.forEach(l => { const ym = l.d.slice(0,7); byYm[ym] = (byYm[ym]||0) + l.q; });
+      else Object.entries(p.monthlyData||{}).forEach(([mk,q]) => { const [m,y] = mk.split('-'); const mi = HebrewMonthsReverse[m]; if (mi) byYm[`20${y}-${String(mi).padStart(2,'0')}`] = q; });
+      if (!Object.keys(byYm).length) return null;
+      const stockEnd = {}; (stockTl[p.sku] || []).forEach(x => { stockEnd[x.d.slice(0,7)] = x.q; });
+      const now = new Date(), rows = [];
+      const ymOf = (y, m) => `${y}-${String(m+1).padStart(2,'0')}`;
+      for (let i = 11; i >= 0; i--) { const d = new Date(now.getFullYear(), now.getMonth() - i, 1); const ym = ymOf(d.getFullYear(), d.getMonth()); const prev = ymOf(d.getFullYear()-1, d.getMonth());
+        rows.push({ label: `${MONTH_ABBR_LABELS_SHORT[d.getMonth()]}`, cur: byYm[ym] != null ? Math.round(byYm[ym]) : 0, prev: byYm[prev] != null ? Math.round(byYm[prev]) : null, stock: stockEnd[ym] ?? null, partial: i === 0 }); }
+      const fc = p.demandMonthly ?? p.avgMonthly;
+      if (fc > 0) for (let i = 1; i <= 3; i++) { const d = new Date(now.getFullYear(), now.getMonth() + i, 1); const prev = ymOf(d.getFullYear()-1, d.getMonth());
+        rows.push({ label: MONTH_ABBR_LABELS_SHORT[d.getMonth()], fc: Math.round(fc), prev: byYm[prev] != null ? Math.round(byYm[prev]) : null }); }
+      return rows;
+    })();
+    const sec = (title, children, hint) => (
+      <section>
+        <h3 className={`text-sm font-bold mb-2 ${strong}`}>{title}{hint && <span className={`mr-2 text-xs font-normal ${muted}`}>{hint}</span>}</h3>
+        {children}
+      </section>
+    );
     // Portal to <body>: an animated (transformed) ancestor would otherwise
     // turn position:fixed into position-relative-to-that-ancestor.
     return createPortal(
-      <div className={`fixed inset-0 z-50 ${isDarkMode?'dark':''}`} role="dialog" aria-modal="true" aria-label={`פרטי מוצר: ${p.name}`} onKeyDown={e=>{ if (e.key==='Escape') setDrawerKey(null); }}>
+      <div className={`fixed inset-0 z-50 ${isDarkMode?'dark':''}`} role="dialog" aria-modal="true" aria-label={`פרטי מוצר: ${p.name}`}
+        onKeyDown={e=>{ if (e.key==='Escape') setDrawerKey(null); if (e.target.tagName !== 'INPUT' && e.target.tagName !== 'SELECT') { if (e.key==='ArrowRight') goNav(-1); if (e.key==='ArrowLeft') goNav(1); } }}>
         <div className="absolute inset-0 bg-slate-900/30" onClick={()=>setDrawerKey(null)}/>
-        <aside className={`absolute top-0 bottom-0 left-0 w-full max-w-[500px] overflow-y-auto overscroll-contain md:shadow-2xl animate-in slide-in-from-left duration-200 ${isDarkMode?'bg-slate-800 text-slate-200':'bg-white text-slate-700'}`} dir="rtl">
-          <div className="p-6 space-y-6">
-            {/* Header */}
+        <aside className={`absolute top-0 bottom-0 left-0 w-full md:max-w-[780px] flex flex-col md:shadow-2xl animate-in slide-in-from-left duration-200 ${isDarkMode?'bg-slate-800 text-slate-200':'bg-white text-slate-700'}`} dir="rtl">
+          {/* ── fixed head ── */}
+          <div className={`shrink-0 px-5 pt-4 border-b ${isDarkMode?'border-slate-700':'border-slate-200'}`}>
             <div className="flex items-start gap-3">
               <div className="flex-1 min-w-0">
-                <h2 className={`text-xl font-bold leading-snug ${strong}`}>{p.name}</h2>
-                <p className={`text-sm mt-1 ${muted}`}>{[p.sku&&p.sku!==p.name?p.sku:null, p.supplier, `סיווג ${p.abcXyz}`].filter(Boolean).join(' · ')}</p>
-                <span className={`inline-flex items-center gap-1.5 mt-2 px-2.5 py-1 rounded-full text-xs font-semibold ${procStatusCls(st, isDarkMode)}`}>
-                  <span className="w-2 h-2 rounded-full" style={{background: procDotColor[st]}}/>{PROC_STATUS_LABEL[st]}
-                </span>
-                {p.chip && <span className={`inline-block mr-2 mt-2 text-xs font-semibold px-2 py-1 rounded ${procChipCls(p.chip.k, isDarkMode)}`}>{p.chip.t}</span>}
+                <h2 className={`text-lg font-bold leading-snug ${strong}`}>{p.name}</h2>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1">
+                  <span className={`text-sm ${muted}`}>{[p.sku&&p.sku!==p.name?p.sku:null, p.supplier, `סיווג ${p.abcXyz}`].filter(Boolean).join(' · ')}</span>
+                  <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-semibold ${procStatusCls(st, isDarkMode)}`}>
+                    <span className="w-2 h-2 rounded-full" style={{background: procDotColor[st]}}/>{PROC_STATUS_LABEL[st]}
+                  </span>
+                  {p.chip && <span className={`text-xs font-semibold px-2 py-0.5 rounded ${procChipCls(p.chip.k, isDarkMode)}`}>{p.chip.t}</span>}
+                  {plFlag && <span title={plFlag.belowCost ? 'המחיר ללקוחות ב-90 הימים האחרונים נמוך מהעלות' : `העלות עלתה ${plFlag.costPct.toFixed(0)}% והמחיר ללקוחות ${plFlag.pricePct != null ? `${plFlag.pricePct.toFixed(0)}%` : 'לא השתנה'}`}
+                    className={`text-xs font-semibold px-2 py-0.5 rounded ${procChipCls('now', isDarkMode)}`}>{plFlag.belowCost ? 'נמכר מתחת לעלות' : 'מחירון לעדכן'}</span>}
+                </div>
+              </div>
+              {navIdx >= 0 && navList.length > 1 && (
+                <div className="flex items-center gap-1 shrink-0">
+                  <button type="button" onClick={()=>goNav(-1)} disabled={navIdx<=0} aria-label="המוצר הקודם" title="המוצר הקודם ברשימה (→)" className={`p-2 rounded-lg border disabled:opacity-30 ${isDarkMode?'border-slate-600 hover:bg-slate-700':'border-slate-200 hover:bg-slate-50'}`}><ChevronRight className="w-4 h-4"/></button>
+                  <span className={`text-[11px] tabular-nums ${muted}`}>{navIdx+1}/{navList.length}</span>
+                  <button type="button" onClick={()=>goNav(1)} disabled={navIdx>=navList.length-1} aria-label="המוצר הבא" title="המוצר הבא ברשימה (←)" className={`p-2 rounded-lg border disabled:opacity-30 ${isDarkMode?'border-slate-600 hover:bg-slate-700':'border-slate-200 hover:bg-slate-50'}`}><ChevronLeft className="w-4 h-4"/></button>
+                </div>
+              )}
+              <button type="button" autoFocus onClick={()=>setDrawerKey(null)} aria-label="סגור" className={`p-2 rounded-lg border shrink-0 ${isDarkMode?'border-slate-600 hover:bg-slate-700':'border-slate-200 hover:bg-slate-50'}`}><X className="w-4 h-4"/></button>
+            </div>
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 mt-3">
+              {keyNums.map(([l, v, warn]) => (
+                <div key={l} className={`rounded-lg px-2.5 py-1.5 ${card}`}>
+                  <p className={`text-[10px] ${muted}`}>{l}</p>
+                  <p className={`text-sm font-bold tabular-nums ${warn ? 'text-red-500' : strong}`}>{v}</p>
+                </div>
+              ))}
+            </div>
+            <div role="tablist" aria-label="לשוניות כרטיס מוצר" className="flex gap-1 mt-3 -mb-px overflow-x-auto [scrollbar-width:none]">
+              {tabs.map(([k, l]) => (
+                <button key={k} type="button" role="tab" aria-selected={tabOn(k)} onClick={()=>setDrawerTab(k)}
+                  className={`shrink-0 px-3.5 py-2 text-sm font-semibold border-b-2 transition-colors ${tabOn(k) ? 'border-blue-600 ' + (isDarkMode?'text-white':'text-slate-900') : 'border-transparent ' + (isDarkMode?'text-slate-400 hover:text-slate-200':'text-slate-500 hover:text-slate-800')}`}>{l}</button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto overscroll-contain">
+          <div className="p-5 space-y-6">
+          {tabOn('overview') && (<>
+            {/* what to do */}
+            <div className={`rounded-xl px-4 py-3 ${card}`}>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <div>
+                  <p className={`text-xs ${muted}`}>המלצה</p>
+                  <p className={`text-lg font-bold ${strong}`}>{p.currentStock===null ? 'חסר נתון מלאי' : p.suggestedOrder>0 ? `להזמין ${p.suggestedOrder.toLocaleString()} יח׳${p.packSize > 1 ? ` (${packText(p, p.suggestedOrder).slice(2)})` : ''}` : 'אין צורך להזמין עכשיו'}</p>
+                  {p.suggestedOrder>0 && <p className={`text-xs ${muted}`}>עלות {p.orderCost ? formatShort(p.orderCost) : (p.orderCostOriginal ? formatUnitCost(Math.round(p.orderCostOriginal), p.currency) : '—')}{p.effectiveCoverDays!=null ? ` · המלאי + מה שבדרך מספיק ל-${p.effectiveCoverDays} יום` : ''}</p>}
+                </div>
+                {p.supplier && <button type="button" onClick={()=>{ setDrawerKey(null); setViewMode('suppliers'); setVendor(p.supplier); if (!isVisible) onShowPage?.(); }}
+                  className={`mr-auto px-3 py-1.5 rounded-lg border text-xs font-semibold ${isDarkMode?'border-slate-600 text-slate-200 hover:bg-slate-700':'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}>עמוד הספק — כמויות ודף הזמנה</button>}
+              </div>
                 {(() => { // the morning reminder email lists this product every day while it is "order now" (A/B)
                   const key = p.sku || p.key, z = alertSnooze[key];
                   const today = new Date().toISOString().slice(0,10);
@@ -4362,7 +4477,7 @@ const renderProductRow = (p) => {
                   const plus = (d) => new Date(Date.now() + d*86400000).toISOString().slice(0,10);
                   const btn = `text-xs font-semibold px-2.5 py-1.5 rounded-lg border ${isDarkMode?'border-slate-600 hover:bg-slate-700':'border-slate-300 hover:bg-slate-50'}`;
                   return (
-                    <div className={`mt-3 rounded-xl px-3 py-2.5 text-xs space-y-2 ${isDarkMode?'bg-slate-900/60':'bg-amber-50'}`}>
+                    <div className={`mt-3 rounded-lg px-3 py-2.5 text-xs space-y-2 ${isDarkMode?'bg-slate-800':'bg-amber-50'}`}>
                       {active ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <span className={strong}>לא מופיע בתזכורת הבוקר {z.until ? `עד ${isoToDisplay(z.until)}` : 'עד שייכנס מלאי'}</span>
@@ -4386,42 +4501,33 @@ const renderProductRow = (p) => {
                     </div>
                   );
                 })()}
-              </div>
-              <button type="button" autoFocus onClick={()=>setDrawerKey(null)} aria-label="סגור" className={`p-2 rounded-lg border ${isDarkMode?'border-slate-600 hover:bg-slate-700':'border-slate-200 hover:bg-slate-50'}`}><X className="w-4 h-4"/></button>
             </div>
 
-            {/* Where the stock is: מגדל העמק / גדיש (the site keeps גדיש; Priority has the total) */}
-            {(() => {
-              let g = 0; try { g = Number((JSON.parse(localStorage.getItem(GADISH_KEY) || '{}') || {})[p.sku]) || 0; } catch { /* none */ }
-              if (p.currentStock == null && !g) return null;
-              const main = p.currentStock == null ? null : Math.round((p.currentStock - g) * 100) / 100;
-              return (
-                <div className={`rounded-xl px-3 py-2 text-sm flex items-center gap-x-3 gap-y-1 flex-wrap ${card}`}>
-                  <span><span className={muted}>מלאי בפריוריטי </span><b className={strong}>{p.currentStock ?? '—'}</b></span>
-                  <span><span className={muted}>{MAIN_WH} </span><b className={main != null && main < 0 ? 'text-red-500' : strong}>{main ?? '—'}</b></span>
-                  <span><span className={muted}>{SECOND_WH} </span><b className={strong}>{g}</b></span>
-                  {onOpenWarehouses && <button type="button" onClick={()=>{ setDrawerKey(null); onOpenWarehouses(); }} className={`mr-auto text-xs font-semibold underline ${isDarkMode?'text-blue-300':'text-blue-700'}`}>עדכון {SECOND_WH}</button>}
+            {chartData && (
+              <section>
+                <h3 className={`text-sm font-bold mb-1 ${strong}`}>מכירות ומלאי</h3>
+                <p className={`text-[11px] mb-2 ${muted}`}>יחידות בחודש · כחול = 12 החודשים האחרונים (האחרון חלקי) · אפור = שנה קודמת · בהיר = תחזית{chartData.some(r => r.stock != null) ? ' · קו = מלאי בסוף החודש' : ''}</p>
+                <div style={{height:200}} dir="ltr" className="max-md:pointer-events-none">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ComposedChart data={chartData} margin={{top:4,right:4,left:-16,bottom:0}} barGap={1} barCategoryGap="18%">
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={isDarkMode?'#334155':'#eef2f7'}/>
+                      <XAxis dataKey="label" tick={{fontSize:10}} reversed interval={0}/>
+                      <YAxis yAxisId="q" tick={{fontSize:10}} allowDecimals={false} orientation="right"/>
+                      {chartData.some(r => r.stock != null) && <YAxis yAxisId="s" tick={{fontSize:10}} allowDecimals={false} orientation="left" hide/>}
+                      <RechartsTooltip formatter={(v, n) => [`${v} יח׳`, n==='cur'?'נמכר':n==='prev'?'שנה קודמת':n==='fc'?'תחזית':'מלאי']}/>
+                      <Bar yAxisId="q" dataKey="prev" fill={isDarkMode?'#475569':'#dbe3ee'} radius={[2,2,0,0]} isAnimationActive={false}/>
+                      <Bar yAxisId="q" dataKey="cur" stackId="now" fill="#2563eb" radius={[2,2,0,0]} isAnimationActive={false}/>
+                      <Bar yAxisId="q" dataKey="fc" stackId="now" fill="#93c5fd" radius={[2,2,0,0]} isAnimationActive={false}/>
+                      {chartData.some(r => r.stock != null) && <Line yAxisId="s" type="stepAfter" dataKey="stock" stroke="#f59e0b" strokeWidth={2} dot={false} connectNulls isAnimationActive={false}/>}
+                    </ComposedChart>
+                  </ResponsiveContainer>
                 </div>
-              );
-            })()}
-
-            {/* Key numbers */}
-            <div className="grid grid-cols-3 gap-3">
-              {[
-                ['להזמין', p.currentStock===null ? 'חסר מלאי' : p.suggestedOrder>0 ? `${p.suggestedOrder.toLocaleString()} יח׳` : '—'],
-                ['עלות', p.orderCost ? formatShort(p.orderCost) : (p.orderCostOriginal ? formatUnitCost(Math.round(p.orderCostOriginal), p.currency) : '—')],
-                ['כיסוי כולל בדרך', p.effectiveCoverDays!=null ? `${p.effectiveCoverDays} יום` : '—'],
-              ].map(([l,v]) => (
-                <div key={l} className={`rounded-xl px-3 py-3 ${card}`}>
-                  <p className={`text-xs ${muted}`}>{l}</p>
-                  <p className={`text-lg font-bold tabular-nums mt-0.5 ${strong}`}>{v}</p>
-                </div>
-              ))}
-            </div>
+              </section>
+            )}
 
             {/* Why this quantity */}
-            <section>
-              <h3 className={`text-sm font-bold mb-2 ${strong}`}>למה הכמות הזו?</h3>
+            <details className="group">
+              <summary className={`cursor-pointer list-none text-sm font-bold mb-2 flex items-center gap-1.5 ${strong}`}><ChevronDown className={`w-4 h-4 transition-transform group-open:rotate-180 ${muted}`}/>למה הכמות הזו?</summary>
               <div className={`rounded-xl border overflow-hidden text-sm ${isDarkMode?'border-slate-700':'border-slate-200'}`}>
                 {calcRows.map((r,i) => (
                   <div key={i} className={`flex justify-between gap-3 px-4 py-2.5 ${i>0?(isDarkMode?'border-t border-slate-700':'border-t border-slate-100'):''} ${r.total?(isDarkMode?'bg-slate-900/60 font-bold':'bg-slate-50 font-bold'):''}`}>
@@ -4429,8 +4535,44 @@ const renderProductRow = (p) => {
                   </div>
                 ))}
               </div>
-            </section>
+            </details>
 
+            {/* Unusually large deals — the person decides how the forecast treats each one */}
+            {p.outliers && (
+              <section>
+                <h3 className={`text-sm font-bold mb-1 ${strong}`}>עסקאות חריגות</h3>
+                <p className={`text-xs mb-2 ${muted}`}>שורות גדולות פי כמה מהרגיל (רגיל: עד ~{p.outliers.threshold} יח׳ בשורה), שלבדן הן לפחות חצי מהמכירות של אותו חודש. "גודל רגיל" = בממוצע ובתחזית השורה נספרת כ-{p.outliers.threshold} יח׳.</p>
+                <div className="space-y-2">
+                  {p.outliers.lines.map(l => {
+                    const dec = outlierDecisions[l.id];
+                    const btn = (val, label) => (
+                      <button type="button" onClick={()=>decideOutlier(l.id, dec===val ? null : val)} aria-pressed={dec===val}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border ${dec===val ? 'bg-blue-600 border-blue-600 text-white' : (isDarkMode?'border-slate-600 text-slate-200':'border-slate-300 text-slate-700 bg-white')}`}>{label}</button>
+                    );
+                    return (
+                      <div key={l.id} className={`rounded-lg px-3 py-2 text-sm ${card}`}>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <b className={strong}>{l.q.toLocaleString()} יח׳</b>
+                          <span className={`truncate ${strong}`} title={l.c}>{l.c}</span>
+                          <span className={muted}>{isoToDisplay(l.d)} · {l.inv}</span>
+                          <span className={`text-xs ${muted}`}>({Math.round(l.q / l.monthQty * 100)}% מהחודש)</span>
+                          {lineNote(l) && <span className={`text-xs ${isDarkMode?'text-amber-300':'text-amber-700'}`}>הערה בחשבונית: {lineNote(l)}</span>}
+                          {!dec && <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${procChipCls('watch',isDarkMode)}`}>מחכה להחלטה</span>}
+                        </div>
+                        <div className="flex flex-wrap gap-2 mt-2">
+                          {btn('keep', 'זה ביקוש רגיל — להשאיר')}
+                          {btn('cap', `חד-פעמי — לספור כ-${l.cap} יח׳`)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+          </>)}
+
+          {tabOn('sales') && (<>
             {/* Sales by month & year — from invoice lines when loaded, else the monthly file */}
             {(() => {
               const lines = linesBySku[p.sku] || linesBySku[p.key] || [];
@@ -4473,7 +4615,7 @@ const renderProductRow = (p) => {
               if (!lines.length) return null;
               const cutoff = new Date(Date.now() - 365*DAY_MS).toISOString().slice(0,10);
               const byC = {};
-              lines.forEach(l => { if (l.d < cutoff) return; const c = byC[l.c] ||= { name:l.c, q:0, n:0, last:'' }; c.q += l.q; if (l.q>0) c.n++; if (l.d > c.last) c.last = l.d; });
+              lines.forEach(l => { if (l.d < cutoff) return; const c = byC[l.c] ||= { name:l.c, cid:l.cid, q:0, n:0, v:0, last:'' }; c.q += l.q; c.v += l.v || 0; if (l.q>0) c.n++; if (l.d > c.last) c.last = l.d; });
               const all = Object.values(byC).filter(c=>c.q>0).sort((a,b)=>b.q-a.q);
               const total = all.reduce((a,c)=>a+c.q,0);
               const top = all.slice(0,6);
@@ -4487,18 +4629,49 @@ const renderProductRow = (p) => {
                   <div className="space-y-1.5">
                     {top.map(c => (
                       <div key={c.name} className="flex items-center gap-2 text-sm">
-                        <span className={`w-40 truncate ${strong}`} title={c.name}>{c.name}</span>
+                        {onOpenCustomer && c.cid ? <button type="button" onClick={()=>onOpenCustomer(String(c.cid))} className={`w-40 truncate text-right hover:underline ${strong}`} title={c.name}>{c.name}</button> : <span className={`w-40 truncate ${strong}`} title={c.name}>{c.name}</span>}
                         <div className={`flex-1 h-2 rounded-full ${isDarkMode?'bg-slate-700':'bg-slate-100'}`}><div className="h-2 rounded-full bg-blue-600" style={{width:`${Math.max(3, c.q/top[0].q*100)}%`}}/></div>
                         <b className={`w-14 text-left tabular-nums ${strong}`}>{Math.round(c.q).toLocaleString()}</b>
                         <span className={`w-20 text-xs ${muted}`}>{c.n} עסקאות</span>
+                        <span className={`w-20 text-xs tabular-nums ${muted}`} title="מחיר ממוצע ליחידה ללקוח הזה (לפני מע״מ)">{c.q>0 && c.v>0 ? `₪${Math.round(c.v/c.q).toLocaleString()} ליח׳` : ''}</span>
                       </div>
                     ))}
                   </div>
                   {top.length && total>0 && top[0].q/total >= 0.4 && <p className={`text-xs mt-2 font-semibold ${isDarkMode?'text-orange-300':'text-orange-700'}`}>{Math.round(top[0].q/total*100)}% מהכמות הלכה ללקוח אחד — הביקוש תלוי בו.</p>}
                   {biggest && <p className={`text-xs mt-1 ${muted}`}>העסקה הגדולה ביותר: {Math.round(biggest.q)} יח׳ ל{biggest.c} ב-{isoToDisplay(biggest.d)}</p>}
+                  {all.length > 6 && <p className={`text-[11px] mt-1 ${muted}`}>ועוד {all.length-6} לקוחות</p>}
                 </section>
               );
             })()}
+
+            {/* Customers who stopped buying this product */}
+            {(() => {
+              const lines = linesBySku[p.sku] || linesBySku[p.key] || [];
+              if (!lines.length) return null;
+              const today = new Date().toISOString().slice(0,10), back = (d) => new Date(Date.now() - d*DAY_MS).toISOString().slice(0,10);
+              const byC = {};
+              lines.forEach(l => { if (!(l.q > 0) || l.d < back(730)) return; const c = byC[l.c] ||= { name:l.c, cid:l.cid, q:0, n:0, last:'' }; c.q += l.q; c.n++; if (l.d > c.last) c.last = l.d; });
+              const list = Object.values(byC).filter(c => c.n >= 2 && c.last < back(180)).sort((a,b) => b.q - a.q);
+              if (!list.length) return null;
+              return (
+                <section>
+                  <h3 className={`text-sm font-bold mb-1 ${strong}`}>הפסיקו לקנות ({list.length})</h3>
+                  <p className={`text-xs mb-2 ${muted}`}>קנו לפחות פעמיים בשנתיים האחרונות, ולא קנו חצי שנה</p>
+                  <div className="space-y-1">
+                    {list.slice(0, 8).map(c => (
+                      <div key={c.name} className="flex items-center gap-2 text-sm">
+                        {onOpenCustomer && c.cid ? <button type="button" onClick={()=>onOpenCustomer(String(c.cid))} className={`flex-1 min-w-0 truncate text-right hover:underline ${strong}`} title={c.name}>{c.name}</button> : <span className={`flex-1 min-w-0 truncate ${strong}`} title={c.name}>{c.name}</span>}
+                        <span className={`text-xs tabular-nums ${muted}`}>{Math.round(c.q).toLocaleString()} יח׳ · {c.n} פעמים</span>
+                        <span className={`text-xs tabular-nums w-20 text-left ${muted}`}>אחרון {isoToDisplay(c.last)}</span>
+                      </div>
+                    ))}
+                  </div>
+                  {list.length > 8 && <p className={`text-[11px] mt-1 ${muted}`}>ועוד {list.length-8}</p>}
+                </section>
+              );
+            })()}
+
+            {p.sku && <ItemPricesPanel sku={p.sku} unitCost={p.unitCost} isDarkMode={isDarkMode} buyers={new Set(sLines.filter(l => l.q > 0 && l.d >= new Date(Date.now() - 365*DAY_MS).toISOString().slice(0,10)).map(l => l.c))}/>}
 
             {/* Returns, last 12 months — the same count as the supplier page, with every credit line */}
             {(() => {
@@ -4547,39 +4720,15 @@ const renderProductRow = (p) => {
               );
             })()}
 
-            {/* Stock over the last 12 months */}
-            {(() => {
-              const tl = stockTl[p.sku];
-              if (!tl || !tl.length) return null;
-              const data = tl.filter((_, i) => i % 3 === 0 || i === tl.length - 1).map(x => ({ d: x.d, q: x.q, est: x.src === 'calc' }));
-              const so = p.stockout;
-              return (
-                <section>
-                  <h3 className={`text-sm font-bold mb-1 ${strong}`}>מלאי ב-12 החודשים האחרונים</h3>
-                  <p className={`text-xs mb-2 ${muted}`}>{firstSnapshot ? `מ-${isoToDisplay(firstSnapshot)} לפי צילום יומי מ-Priority; לפני כן משוער (מלאי היום פחות קניות ועוד מכירות — בלי ספירות ותיקונים).` : 'משוער — מלאי היום פחות קניות ועוד מכירות. מהסנכרון הלילי הבא נשמר גם צילום יומי אמיתי.'}</p>
-                  <div style={{height:120}} dir="ltr" className="max-md:pointer-events-none">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <AreaChart data={data} margin={{top:4,right:4,left:-20,bottom:0}}>
-                        <XAxis dataKey="d" tick={{fontSize:10}} tickFormatter={d=>d.slice(5,7)+'/'+d.slice(2,4)} interval={Math.max(1, Math.floor(data.length/6))}/>
-                        <YAxis tick={{fontSize:10}} allowDecimals={false}/>
-                        <RechartsTooltip formatter={(v)=>[`${v} יח׳`,'מלאי']} labelFormatter={d=>isoToDisplay(d)}/>
-                        <Area type="stepAfter" dataKey="q" stroke="#1F5FBF" fill="#1F5FBF" fillOpacity={0.15} isAnimationActive={false}/>
-                      </AreaChart>
-                    </ResponsiveContainer>
-                  </div>
-                  {so && (
-                    <p className={`text-xs mt-1.5 ${so.outDays ? (isDarkMode?'text-orange-300':'text-orange-700') : muted}`}>
-                      {so.outDays ? `${so.outDays} ימים בלי מלאי${p.lostQty ? ` · אומדן מכירות שהפסדו: ~${p.lostQty.toLocaleString()} יח׳${p.avgPrice ? ` (${formatShort(p.lostQty * p.avgPrice)})` : ''}` : ''}` : 'לא היו ימים בלי מלאי'}
-                      {p.skippedMonths?.length ? ` · ${p.skippedMonths.length} חודשי חוסר לא נספרו בממוצע` : ''}
-                    </p>
-                  )}
-                </section>
-              );
-            })()}
+            {onJumpToSales && (
+              <button type="button" onClick={()=>{ setDrawerKey(null); onJumpToSales(p.name); }}
+                className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl border text-sm font-semibold ${isDarkMode?'border-slate-600 hover:bg-slate-700':'border-slate-200 hover:bg-slate-50'}`}>
+                <TrendingUp className="w-4 h-4"/> פתח את המוצר במכירות
+              </button>
+            )}
+          </>)}
 
-            {/* Selling prices — live from Priority */}
-            {p.sku && <ItemPricesPanel sku={p.sku} unitCost={p.unitCost} isDarkMode={isDarkMode}/>}
-
+          {tabOn('purch') && (<>
             {/* Purchase price over time */}
             {(() => {
               const pts = priceHist[p.sku];
@@ -4635,43 +4784,33 @@ const renderProductRow = (p) => {
               );
             })()}
 
-            {/* Unusually large deals — the person decides how the forecast treats each one */}
-            {p.outliers && (
+            {/* Open orders for this product */}
+            {productOrders.length>0 && (
               <section>
-                <h3 className={`text-sm font-bold mb-1 ${strong}`}>עסקאות חריגות</h3>
-                <p className={`text-xs mb-2 ${muted}`}>שורות גדולות פי כמה מהרגיל (רגיל: עד ~{p.outliers.threshold} יח׳ בשורה), שלבדן הן לפחות חצי מהמכירות של אותו חודש. "גודל רגיל" = בממוצע ובתחזית השורה נספרת כ-{p.outliers.threshold} יח׳.</p>
+                <h3 className={`text-sm font-bold mb-2 ${strong}`}>בדרך ({productOrders.length})</h3>
                 <div className="space-y-2">
-                  {p.outliers.lines.map(l => {
-                    const dec = outlierDecisions[l.id];
-                    const btn = (val, label) => (
-                      <button type="button" onClick={()=>decideOutlier(l.id, dec===val ? null : val)} aria-pressed={dec===val}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-semibold border ${dec===val ? 'bg-blue-600 border-blue-600 text-white' : (isDarkMode?'border-slate-600 text-slate-200':'border-slate-300 text-slate-700 bg-white')}`}>{label}</button>
-                    );
-                    return (
-                      <div key={l.id} className={`rounded-lg px-3 py-2 text-sm ${card}`}>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                          <b className={strong}>{l.q.toLocaleString()} יח׳</b>
-                          <span className={`truncate ${strong}`} title={l.c}>{l.c}</span>
-                          <span className={muted}>{isoToDisplay(l.d)} · {l.inv}</span>
-                          <span className={`text-xs ${muted}`}>({Math.round(l.q / l.monthQty * 100)}% מהחודש)</span>
-                          {lineNote(l) && <span className={`text-xs ${isDarkMode?'text-amber-300':'text-amber-700'}`}>הערה בחשבונית: {lineNote(l)}</span>}
-                          {!dec && <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${procChipCls('watch',isDarkMode)}`}>מחכה להחלטה</span>}
-                        </div>
-                        <div className="flex flex-wrap gap-2 mt-2">
-                          {btn('keep', 'זה ביקוש רגיל — להשאיר')}
-                          {btn('cap', `חד-פעמי — לספור כ-${l.cap} יח׳`)}
-                        </div>
-                      </div>
-                    );
-                  })}
+                  {productOrders.map(o => (
+                    <div key={o.id} className={`flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm ${card}`}>
+                      <span>{o.orderedQty.toLocaleString()} יח׳{o.poNumber?` · ${o.poNumber}`:''}</span>
+                      <span className={o.isOverdue?(isDarkMode?'text-red-300 font-semibold':'text-red-700 font-semibold'):muted}>
+                        {(() => { const sh = (activeShipsBySupplier[o.supplier]||[]).find(x=>x.arr); return sh ? `${sh.cont||'משלוח'} · הגעה ${isoToDisplay(sh.arr)}${sh.delayDays>0?' (נדחה)':''}` : (o.isOverdue ? `באיחור ${o.daysLate} ימים` : (o.expectedDate ? `צפוי ${o.expectedDate}` : 'ללא תאריך')); })()}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </section>
             )}
 
+            {supCodes.length > 0 && sec('מק״ט אצל הספק', (
+              <div className="space-y-1 text-sm">{supCodes.map(x => (
+                <div key={x.sup} className="flex justify-between gap-3"><span className={muted}>{x.sup}</span><b className={`font-mono ${strong}`} dir="ltr">{x.code}</b></div>
+              ))}</div>
+            ), supCodes.length > 1 ? `${supCodes.length} ספקים` : '')}
+
             {/* Purchasing */}
             <section>
               <h3 className={`text-sm font-bold mb-2 ${strong}`}>רכש</h3>
-              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+              <dl className="grid grid-cols-[minmax(0,13rem)_1fr] gap-x-4 gap-y-2 text-sm">
                 {p.demandNote && <><dt className={muted}>ביקוש לתכנון</dt><dd className={`font-semibold ${strong}`}>{Math.round(p.demandMonthly*10)/10} בחודש
                   <span className={`block text-xs font-normal ${muted}`}>{p.demandNote.dir==='usage' ? `לפי מה שיצא מהמלאי (כולל ייצור) — ממוצע המכירות ${Math.round(p.avgMonthly*10)/10}` : `באמצע בין ממוצע 12 החודשים (${Math.round(p.avgMonthly*10)/10}) ל-3 החודשים האחרונים (${Math.round(p.last3Avg*10)/10})`}</span></dd></>}
                 {p.usage && <><dt className={muted}>יצא מהמלאי בפועל</dt><dd className={`font-semibold ${strong}`}>~{p.usage.perMonth} בחודש
@@ -4733,29 +4872,72 @@ const renderProductRow = (p) => {
               </dl>
             </section>
 
-            {/* Open orders for this product */}
-            {productOrders.length>0 && (
-              <section>
-                <h3 className={`text-sm font-bold mb-2 ${strong}`}>בדרך ({productOrders.length})</h3>
-                <div className="space-y-2">
-                  {productOrders.map(o => (
-                    <div key={o.id} className={`flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm ${card}`}>
-                      <span>{o.orderedQty.toLocaleString()} יח׳{o.poNumber?` · ${o.poNumber}`:''}</span>
-                      <span className={o.isOverdue?(isDarkMode?'text-red-300 font-semibold':'text-red-700 font-semibold'):muted}>
-                        {(() => { const sh = (activeShipsBySupplier[o.supplier]||[]).find(x=>x.arr); return sh ? `${sh.cont||'משלוח'} · הגעה ${isoToDisplay(sh.arr)}${sh.delayDays>0?' (נדחה)':''}` : (o.isOverdue ? `באיחור ${o.daysLate} ימים` : (o.expectedDate ? `צפוי ${o.expectedDate}` : 'ללא תאריך')); })()}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
+          </>)}
 
-            {onJumpToSales && (
-              <button type="button" onClick={()=>{ setDrawerKey(null); onJumpToSales(p.name); }}
-                className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl border text-sm font-semibold ${isDarkMode?'border-slate-600 hover:bg-slate-700':'border-slate-200 hover:bg-slate-50'}`}>
-                <TrendingUp className="w-4 h-4"/> פתח את המוצר במכירות
-              </button>
-            )}
+          {tabOn('stock') && (<>
+            {/* Where the stock is: מגדל העמק / גדיש (the site keeps גדיש; Priority has the total) */}
+            {(() => {
+              let g = 0; try { g = Number((JSON.parse(localStorage.getItem(GADISH_KEY) || '{}') || {})[p.sku]) || 0; } catch { /* none */ }
+              if (p.currentStock == null && !g) return null;
+              const main = p.currentStock == null ? null : Math.round((p.currentStock - g) * 100) / 100;
+              return (
+                <div className={`rounded-xl px-3 py-2 text-sm flex items-center gap-x-3 gap-y-1 flex-wrap ${card}`}>
+                  <span><span className={muted}>מלאי בפריוריטי </span><b className={strong}>{p.currentStock ?? '—'}</b></span>
+                  <span><span className={muted}>{MAIN_WH} </span><b className={main != null && main < 0 ? 'text-red-500' : strong}>{main ?? '—'}</b></span>
+                  <span><span className={muted}>{SECOND_WH} </span><b className={strong}>{g}</b></span>
+                  {onOpenWarehouses && <button type="button" onClick={()=>{ setDrawerKey(null); onOpenWarehouses(); }} className={`mr-auto text-xs font-semibold underline ${isDarkMode?'text-blue-300':'text-blue-700'}`}>עדכון {SECOND_WH}</button>}
+                </div>
+              );
+            })()}
+
+            {/* Stock over the last 12 months */}
+            {(() => {
+              const tl = stockTl[p.sku];
+              if (!tl || !tl.length) return null;
+              const data = tl.filter((_, i) => i % 3 === 0 || i === tl.length - 1).map(x => ({ d: x.d, q: x.q, est: x.src === 'calc' }));
+              const so = p.stockout;
+              return (
+                <section>
+                  <h3 className={`text-sm font-bold mb-1 ${strong}`}>מלאי ב-12 החודשים האחרונים</h3>
+                  <p className={`text-xs mb-2 ${muted}`}>{firstSnapshot ? `מ-${isoToDisplay(firstSnapshot)} לפי צילום יומי מ-Priority; לפני כן משוער (מלאי היום פחות קניות ועוד מכירות — בלי ספירות ותיקונים).` : 'משוער — מלאי היום פחות קניות ועוד מכירות. מהסנכרון הלילי הבא נשמר גם צילום יומי אמיתי.'}</p>
+                  <div style={{height:120}} dir="ltr" className="max-md:pointer-events-none">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <AreaChart data={data} margin={{top:4,right:4,left:-20,bottom:0}}>
+                        <XAxis dataKey="d" tick={{fontSize:10}} tickFormatter={d=>d.slice(5,7)+'/'+d.slice(2,4)} interval={Math.max(1, Math.floor(data.length/6))}/>
+                        <YAxis tick={{fontSize:10}} allowDecimals={false}/>
+                        <RechartsTooltip formatter={(v)=>[`${v} יח׳`,'מלאי']} labelFormatter={d=>isoToDisplay(d)}/>
+                        <Area type="stepAfter" dataKey="q" stroke="#1F5FBF" fill="#1F5FBF" fillOpacity={0.15} isAnimationActive={false}/>
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                  {so && (
+                    <p className={`text-xs mt-1.5 ${so.outDays ? (isDarkMode?'text-orange-300':'text-orange-700') : muted}`}>
+                      {so.outDays ? `${so.outDays} ימים בלי מלאי ב-12 החודשים האחרונים` : 'לא היו ימים בלי מלאי'}
+                      {p.skippedMonths?.length ? ` · ${p.skippedMonths.length} חודשי חוסר לא נספרו בממוצע` : ''}
+                    </p>
+                  )}
+                </section>
+              );
+            })()}
+
+            {(kitParts || usedIn.length > 0) && sec('ערכות', (
+              <div className="space-y-3 text-sm">
+                {kitParts && (
+                  <div>
+                    <p className={`text-xs mb-1 ${muted}`}>המוצר הוא ערכה — מורכב מ:</p>
+                    {kitParts.map(c => <div key={c.k} className="flex justify-between gap-3"><SkuLink sku={c.k} className={strong}>{productsAll.find(x => x.sku === c.k)?.name || c.k}</SkuLink><span className="tabular-nums">{c.q} יח׳</span></div>)}
+                  </div>
+                )}
+                {usedIn.length > 0 && (
+                  <div>
+                    <p className={`text-xs mb-1 ${muted}`}>משמש ב-{usedIn.length} ערכות:</p>
+                    {usedIn.map(k => <div key={k.k} className="flex justify-between gap-3"><SkuLink sku={k.k} className={strong}>{k.name}</SkuLink><span className="tabular-nums">{k.q} יח׳ בערכה</span></div>)}
+                  </div>
+                )}
+              </div>
+            ))}
+          </>)}
+          </div>
           </div>
         </aside>
       </div>,
