@@ -2123,6 +2123,7 @@ var cleanSubstitutes = (raw = {}) => {
 var procChip = (p) => {
   if (p.inactive) return { t: "\u05DE\u05D5\u05E6\u05E8 \u05DC\u05D0 \u05E4\u05E2\u05D9\u05DC \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9", k: "muted" };
   if (p.orderBlocked === "sub") return { t: p.subTo.type === "replace" ? `\u05D4\u05D5\u05D7\u05DC\u05E3 \u05D1-${p.subTo.name} \u2014 \u05DE\u05D6\u05DE\u05D9\u05E0\u05D9\u05DD \u05D0\u05EA \u05D4\u05D7\u05D3\u05E9; \u05D4\u05DE\u05DC\u05D0\u05D9 \u05E9\u05E0\u05E9\u05D0\u05E8 \u05E0\u05DE\u05DB\u05E8 \u05E7\u05D5\u05D3\u05DD` : `\u05D7\u05DC\u05D5\u05E4\u05D4 \u05E9\u05DC ${p.subTo.name} \u2014 \u05DE\u05D6\u05DE\u05D9\u05E0\u05D9\u05DD \u05D3\u05E8\u05DB\u05D5`, k: "muted" };
+  if (p.orderBlocked === "nosales") return { t: p.isNew ? "\u05D7\u05D3\u05E9 \u2014 \u05E2\u05D5\u05D3 \u05DC\u05D0 \u05E0\u05DE\u05DB\u05E8; \u05D1\u05DC\u05D9 \u05D4\u05DE\u05DC\u05E6\u05EA \u05D4\u05D6\u05DE\u05E0\u05D4 \u05E2\u05D3 \u05E9\u05D9\u05D4\u05D9\u05D5 \u05DE\u05DB\u05D9\u05E8\u05D5\u05EA" : "\u05DC\u05D0 \u05E0\u05DE\u05DB\u05E8 \u05D1\u05EA\u05E7\u05D5\u05E4\u05D4 \u05E9\u05E0\u05DE\u05E9\u05DB\u05D4 \u2014 \u05D1\u05DC\u05D9 \u05D4\u05DE\u05DC\u05E6\u05EA \u05D4\u05D6\u05DE\u05E0\u05D4", k: "muted" };
   if (p.orderBlocked === "kit") return { t: "\u05E2\u05E8\u05DB\u05D4 \u2014 \u05D4\u05D1\u05D9\u05E7\u05D5\u05E9 \u05E2\u05D5\u05D1\u05E8 \u05DC\u05E8\u05DB\u05D9\u05D1\u05D9\u05DD \u05E9\u05DC\u05D4 (\u05E2\u05E5 \u05DE\u05D5\u05E6\u05E8 \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9)", k: "muted" };
   if (p.orderBlocked === "mto") return { t: p.mtoAuto === "own" ? "\u05D9\u05D9\u05E6\u05D5\u05E8 \u05E2\u05E6\u05DE\u05D9 \u2014 \u05D4\u05DE\u05DC\u05D0\u05D9 \u05DC\u05D0 \u05DE\u05EA\u05E2\u05D3\u05DB\u05DF \u05D1\u05E4\u05E8\u05D9\u05D5\u05E8\u05D9\u05D8\u05D9, \u05D1\u05DC\u05D9 \u05D4\u05DE\u05DC\u05E6\u05EA \u05D4\u05D6\u05DE\u05E0\u05D4" : p.mtoAuto === "size" ? "\u05DC\u05E4\u05D9 \u05DE\u05D9\u05D3\u05D4 \u2014 \u05DC\u05D0 \u05DE\u05D7\u05D6\u05D9\u05E7\u05D9\u05DD \u05D1\u05DE\u05DC\u05D0\u05D9" : "\u05DC\u05E4\u05D9 \u05D4\u05D6\u05DE\u05E0\u05D4 \u2014 \u05D1\u05DC\u05D9 \u05DE\u05DC\u05D0\u05D9 \u05D5\u05D1\u05DC\u05D9 \u05D4\u05EA\u05E8\u05D0\u05D5\u05EA", k: "muted" };
   if (p.subFrom && p.subStock > 0) return { t: `\u05DB\u05D5\u05DC\u05DC ${p.subStock} \u05D9\u05D7\u05F3 \u05D1\u05DE\u05DC\u05D0\u05D9 \u05E9\u05DC ${p.subFrom.map((x) => x.name).join(", ")} (${p.subFrom[0].type === "replace" ? "\u05D4\u05D3\u05D2\u05DD \u05D4\u05E7\u05D5\u05D3\u05DD" : "\u05D7\u05DC\u05D5\u05E4\u05D4"})`, k: "muted" };
@@ -2157,7 +2158,7 @@ var computeProducts = (ctx) => {
   const { bom = {}, moqPriority = {} } = ctx;
   const salesData = explodeKits(ctx.salesData || [], bom);
   const moqMap = { ...moqPriority, ...ctx.moqMap || {} };
-  const { excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {}, usageMarks = {}, substitutes = {} } = ctx;
+  const { excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride = {}, usageBySku = {}, usageMarks = {}, substitutes = {}, extraItems = {} } = ctx;
   if (!salesData.length) return [];
   const map = {};
   salesData.forEach((row) => {
@@ -2172,6 +2173,10 @@ var computeProducts = (ctx) => {
       map[key].monthlyData[row.date] = (map[key].monthlyData[row.date] || 0) + (row.quantity || 0);
       map[key].monthlyRev[row.date] = (map[key].monthlyRev[row.date] || 0) + (row.total || 0);
     }
+  });
+  Object.entries(extraItems || {}).forEach(([k, x]) => {
+    if (!k || map[k]) return;
+    map[k] = { sku: k, name: x?.name || k, monthlyData: {}, monthlyRev: {}, totalQty: 0, totalRev: 0, kitQty: 0, noSales: true, isNew: !!x?.isNew };
   });
   const subs = cleanSubstitutes(substitutes);
   const subFromOf = {};
@@ -2388,6 +2393,7 @@ var computeProducts = (ctx) => {
     if (isKit && !orderBlocked) orderBlocked = "kit";
     const subTo = subs[p.sku] ? { ...subs[p.sku], name: map[subs[p.sku].to]?.name || subs[p.sku].to } : null;
     if (subTo && !orderBlocked) orderBlocked = "sub";
+    if (p.noSales && !p.subFrom && !subFromOf[p.sku] && !orderBlocked) orderBlocked = "nosales";
     const plan = calcOrderPlan({ avgMonthly: demandMonthly, stdDev, abc: p.abc, leadTime: effectiveLeadTime, leadTimeStd: lf.std, monthsToStock, seasonalityIdx, seasonalityReliable, nextMonIdx, effectiveStock, minStock, moq, pack: packSize || 1 });
     const { suggestedOrderRaw, suggestedOrderFlat, safetyStock, projectedDemand, serviceLevel, seasonalApplied } = plan;
     const suggestedOrder = orderBlocked ? 0 : plan.suggestedOrder;
@@ -2415,6 +2421,8 @@ var computeProducts = (ctx) => {
     out.orderBlocked = orderBlocked;
     out.orderMark = mark;
     out.mtoAuto = mtoAuto;
+    out.noSales = !!p.noSales && !subFromOf[p.sku];
+    out.isNew = !!p.isNew;
     out.subTo = subTo;
     out.subFrom = subFrom;
     out.subStock = subStock;
@@ -2813,7 +2821,7 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
   const salesLines = salesLinesAll.filter((l) => !l.x);
   const purchaseLines = applyCardNames(sets.procPurchaseLines || [], app.procurementNames || {}, sets.procItemsExtra || {});
   const shipments = withShipMarks([...sets.procShipments || [], ...manualToShipments(app.procShipManual, today)], app.procShipReceived || {}, app.procShipDelivery || {});
-  const lateShips = shipments.filter((s) => manualLate(s, today)).map((s) => ({ id: s.id, sup: s.sup, track: s.track, carrier: s.mode, arr: s.arr, status: s.event, days: Math.round(daysBetween(s.arr, today)) }));
+  const lateShips = shipments.filter((s) => manualLate(s, today)).map((s) => ({ id: s.id, sup: s.sup || s.ref || "\u05DC\u05DC\u05D0 \u05E1\u05E4\u05E7", track: s.track, carrier: s.mode, arr: s.arr, status: s.event, days: Math.round(daysBetween(s.arr, today)) }));
   const stockMap = app.procurementStock || {};
   const supplierMap = app.procurementSupplier || {};
   const costMap = app.procurementCost || {}, currencyMap = app.procurementCurrency || {};
@@ -2969,7 +2977,7 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
       const arriving = active.filter((s) => s.arr && s.arr >= today && s.arr <= wk);
       const inTransit = active.map((s) => ({
         id: s.id,
-        sup: s.sups.length ? s.sups.join(" + ") : s.sup,
+        sup: s.sups.length ? s.sups.join(" + ") : s.sup || (s.src === "manual" ? s.ref || "\u05DC\u05DC\u05D0 \u05E1\u05E4\u05E7" : ""),
         sups: s.sups,
         fwdSup: s.sup,
         matched: s.sups.length > 0,

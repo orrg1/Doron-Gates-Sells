@@ -115,7 +115,7 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
   // shipments the person marked as received are done — not "on the way" anymore
   const shipments = withShipMarks([...(sets.procShipments || []), ...manualToShipments(app.procShipManual, today)], app.procShipReceived || {}, app.procShipDelivery || {});
   // hand-entered shipments (air / courier) whose expected arrival passed and that are not marked received
-  const lateShips = shipments.filter(s => manualLate(s, today)).map(s => ({ id: s.id, sup: s.sup, track: s.track, carrier: s.mode, arr: s.arr, status: s.event, days: Math.round(daysBetween(s.arr, today)) }));
+  const lateShips = shipments.filter(s => manualLate(s, today)).map(s => ({ id: s.id, sup: s.sup || s.ref || 'ללא ספק', track: s.track, carrier: s.mode, arr: s.arr, status: s.event, days: Math.round(daysBetween(s.arr, today)) }));
   const stockMap = app.procurementStock || {};
   const supplierMap = app.procurementSupplier || {};
   const costMap = app.procurementCost || {}, currencyMap = app.procurementCurrency || {};
@@ -222,7 +222,7 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
       // everything not yet marked received: at sea, waiting to sail, at the port / trucking
       const active = shipsAll.filter(s => s.stage.idx <= 2);
       const arriving = active.filter(s => s.arr && s.arr >= today && s.arr <= wk);
-      const inTransit = active.map(s => ({ id: s.id, sup: s.sups.length ? s.sups.join(' + ') : s.sup, sups: s.sups, fwdSup: s.sup, matched: s.sups.length > 0, cont: s.cont, file: s.file || '', arr: s.arr, dep: s.dep, stage: s.stage.label, stageIdx: s.stage.idx, sub: s.stage.sub,
+      const inTransit = active.map(s => ({ id: s.id, sup: s.sups.length ? s.sups.join(' + ') : (s.sup || (s.src === 'manual' ? (s.ref || 'ללא ספק') : '')), sups: s.sups, fwdSup: s.sup, matched: s.sups.length > 0, cont: s.cont, file: s.file || '', arr: s.arr, dep: s.dep, stage: s.stage.label, stageIdx: s.stage.idx, sub: s.stage.sub,
         delivery: s.delivery || null, fromPort: s.from || '', toPort: s.to || '', mode: s.mode || '', gone: s.gone || null,
         days: s.arr ? Math.round(daysBetween(today, s.arr)) : null, delayDays: s.delayDays, from: s.change?.from || null, pos: links.byShip[s.id] || [], thisWeek: !!(s.arr && s.arr >= today && s.arr <= wk) }))
         .sort((a, b) => (a.arr || '9999') < (b.arr || '9999') ? -1 : 1);

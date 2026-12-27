@@ -1859,7 +1859,7 @@ const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null, onOpen
                 <ul className={`mt-2 divide-y border-t ${divide} ${isDarkMode ? 'border-slate-700' : 'border-slate-100'}`}>
                   {nextShips.map(x => (
                     <li key={x.id} className="px-4 py-2 flex items-center gap-2 text-xs">
-                      <span className={`flex-1 min-w-0 truncate font-semibold ${strong}`}>{x.sups?.length ? x.sups.join(', ') : (x.sup || x.cont || '—')}</span>
+                      <span className={`flex-1 min-w-0 truncate font-semibold ${strong}`}>{x.sups?.length ? x.sups.join(', ') : (x.sup || (x.src === 'manual' ? (x.ref || 'ללא ספק') : '') || x.cont || '—')}</span>
                       <span className={`tabular-nums ${x.thisWeek ? 'font-bold text-blue-600' : muted}`}>{x.arr ? isoToDisplay(x.arr) : x.stage}</span>
                       {x.stageIdx === 2 && <button type="button" onClick={() => markReceivedHere(x.id)} className={`px-2 py-1 rounded-lg border font-semibold ${isDarkMode ? 'border-emerald-500/40 text-emerald-300' : 'border-emerald-300 text-emerald-700 hover:bg-emerald-50'}`}>הגיע</button>}
                     </li>
@@ -2358,7 +2358,7 @@ const ManualShipmentForm = ({ initial = null, suppliers = [], isDarkMode, onSave
   const inp = `w-full mt-1 px-3 py-2 rounded-xl border text-sm ${isDarkMode ? 'bg-slate-900 border-slate-600 text-white' : 'bg-white border-slate-300'}`;
   const lab = `text-xs font-semibold ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`;
   const sel = isDarkMode ? { background: '#0f172a', color: '#f1f5f9' } : {};
-  const ok = f.sup && (f.track || f.note) && f.arr;
+  const ok = (f.track || f.note) && f.arr; // supplier is optional: a new supplier, or a shipment not from a supplier
   return (
     <form onSubmit={e => { e.preventDefault(); if (ok) onSave(f); }} className={`rounded-2xl border p-5 space-y-3 ${isDarkMode ? 'bg-slate-800 border-blue-500/40' : 'bg-white border-blue-200'}`}>
       <p className={`font-bold ${isDarkMode ? 'text-slate-100' : 'text-slate-800'}`}>{initial ? 'עריכת משלוח' : 'משלוח חדש (ידני)'}</p>
@@ -2377,11 +2377,9 @@ const ManualShipmentForm = ({ initial = null, suppliers = [], isDarkMode, onSave
             <option value="air">אווירי</option><option value="courier">שליחויות</option><option value="sea">ימי (לא בקובץ המשלח)</option>
           </select>
         </label>
-        <label className={lab}>ספק ב-Priority
-          <select value={f.sup} onChange={e => set({ sup: e.target.value })} className={inp} style={sel} required>
-            <option value="">בחר ספק…</option>
-            {suppliers.map(n => <option key={n} value={n}>{n}</option>)}
-          </select>
+        <label className={lab}>ספק <span className="font-normal opacity-70">(רשות — מהרשימה, שם חדש, או ריק)</span>
+          <input value={f.sup} onChange={e => set({ sup: e.target.value })} list="manual-ship-sups" placeholder="בחר מהרשימה או הקלד" className={inp} />
+          <datalist id="manual-ship-sups">{suppliers.map(n => <option key={n} value={n} />)}</datalist>
         </label>
         <label className={lab}>מאיפה<input value={f.from} onChange={e => set({ from: e.target.value })} placeholder="עיר / מדינה" className={inp} /></label>
         <label className={lab}>שלב
@@ -3569,9 +3567,22 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
   // what really left the stock (incl. production use) from the nightly snapshots
   const usageBySku = useMemo(() => usageFromSnapshots({ stockHistory, purchaseLines, salesLines }), [stockHistory, purchaseLines, salesLines]);
   const moqPriority = useMemo(() => supInfo.moq || {}, [supInfo]);
-  const productsAll = useMemo(() => computeProducts({ bom: procBom, moqPriority, usageBySku, salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride, usageMarks, substitutes }),
-    [procBom, moqPriority, usageBySku, usageMarks, substitutes, leadFor, stockouts, skipStockoutMonths, outliers, outlierDecisions, salesData, stockMap, costMap, costHistory, minStockMap, supplierMap, moqMap, currencyMap, leadTimeMap, leadStats, leadAddTransit, monthsToStock, leadTime, incomingMap, overdueByProduct, avgWindowMonths, excludeCurrentMonth, supplierConcentration, exchangeRates, lastSupBySku, purchBySku, itemsExtra, orderBlock, packOverride]);
-  const products = useMemo(() => productsAll.filter(p => !p.inactive), [productsAll]);
+  // items with no sales in the period: known from names / stock / purchases / open orders — their card opens too;
+  // "new" = bought in the last 6 months or on order now (those also show in the products list)
+  const extraItems = useMemo(() => {
+    const since = new Date(Date.now() - 183 * 86400000).toISOString().slice(0, 10);
+    const recent = new Set();
+    Object.entries(costHistory || {}).forEach(([k, arr]) => { if (Array.isArray(arr) && arr.some(x => x && x.d >= since)) recent.add(k); });
+    (receiptLog || []).forEach(r => { if (r?.productKey && String(r.receivedDate || '') >= since) recent.add(r.productKey); });
+    (openOrders || []).forEach(o => { if (o?.productKey) recent.add(o.productKey); });
+    const out = {};
+    new Set([...Object.keys(nameMap || {}), ...Object.keys(stockMap || {}), ...recent]).forEach(k => { if (k) out[k] = { name: nameMap?.[k] || k, isNew: recent.has(k) }; });
+    return out;
+  }, [nameMap, stockMap, costHistory, receiptLog, openOrders]);
+  const productsAll = useMemo(() => computeProducts({ extraItems, bom: procBom, moqPriority, usageBySku, salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride, usageMarks, substitutes }),
+    [extraItems, procBom, moqPriority, usageBySku, usageMarks, substitutes, leadFor, stockouts, skipStockoutMonths, outliers, outlierDecisions, salesData, stockMap, costMap, costHistory, minStockMap, supplierMap, moqMap, currencyMap, leadTimeMap, leadStats, leadAddTransit, monthsToStock, leadTime, incomingMap, overdueByProduct, avgWindowMonths, excludeCurrentMonth, supplierConcentration, exchangeRates, lastSupBySku, purchBySku, itemsExtra, orderBlock, packOverride]);
+  // the working list: active items that sold, plus new items not sold yet (older unsold stock lives under 'תקוע')
+  const products = useMemo(() => productsAll.filter(p => !p.inactive && (!p.noSales || p.isNew)), [productsAll]);
   useEffect(() => {
     if (!jumpPending || !productsAll.length) return;
     const t = String(jumpPending).trim().toLowerCase();
@@ -3756,7 +3767,7 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
           .filter(([,v])=>v>0)
           .map(([d])=>toDate(d))
           .filter(Boolean);
-        if (!saleDates.length) return p.currentStock > 0; // never sold but has stock
+        if (!saleDates.length) return p.currentStock > 0 && !p.isNew; // never sold but has stock (a new item, bought lately, isn't stuck yet)
         const lastSale = new Date(Math.max(...saleDates.map(d=>d.getTime())));
         return lastSale < threshold && p.currentStock > 0; // unknown stock is not "stuck" stock
       })
@@ -6867,7 +6878,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
             <section key={s.id} className={`rounded-2xl border p-5 space-y-4 ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200'} ${s.stage.idx===3?'opacity-70':''}`}>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                 <div className="min-w-0">
-                  <p className={`text-lg font-bold leading-tight ${strong}`}>{s.sups.length ? <SupNames names={s.sups}/> : (s.sup || <Missing/>)}</p>
+                  <p className={`text-lg font-bold leading-tight ${strong}`}>{s.sups.length ? <SupNames names={s.sups}/> : (s.sup || (s.src === 'manual' ? <span className={muted}>{s.ref || 'ללא ספק'}</span> : <Missing/>))}</p>
                   {s.src === 'manual' ? (
                     <p className={`text-xs ${muted}`}>
                       <span className={`font-semibold px-1.5 py-0.5 rounded mr-0 ml-1 ${isDarkMode?'bg-blue-500/15 text-blue-200':'bg-blue-50 text-blue-800'}`}>ידני</span>
@@ -6944,7 +6955,9 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
                 <div><p className={`text-xs ${muted}`}>אירוע אחרון אצל המשלח</p><p className={strong}>{s.event||<Missing/>}</p></div>
                 <div><p className={`text-xs ${muted}`}>אסמכתא</p><p className={strong}>{s.ref||<Missing/>}</p></div>
                 </>}
-                <div>
+                {s.src === 'manual' && !s.sup ? (
+                <div><p className={`text-xs ${muted}`}>ספק</p><p className={muted}>ללא ספק — אפשר להוסיף בעריכת המשלוח</p></div>
+                ) : <div>
                   <label htmlFor={`shipsup-${s.id}`} className={`text-xs ${muted}`}>ספק ב-Priority</label>
                   <select id={`shipsup-${s.id}`} value={s.manual ? (shipSupOverride[s.sup]||'') : '__auto'} onChange={e=>setShipSupplier(s.sup, e.target.value)}
                     style={isDarkMode?{background:'#0f172a',color:'#f1f5f9'}:{}}
@@ -6953,7 +6966,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
                     <option value="">לא משויך</option>
                     {knownSuppliers.map(n => <option key={n} value={n}>{n}</option>)}
                   </select>
-                </div>
+                </div>}
               </div>
               {(() => {
                 const extra = shipExtraSups(s, shipExtraSup);
@@ -7937,7 +7950,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
                   </thead>
                   <tbody className={`divide-y ${isDarkMode?'divide-slate-700/50':'divide-slate-100'}`}>
                     {sortRows('dead', deadStockData, { daysSince: p => p.neverSold ? 1e9 : p.daysSince }).map(p => (
-                      <tr key={p.key} className={`transition-all ${isDarkMode?'hover:bg-red-900/10':'hover:bg-red-50/50'}`}>
+                      <tr key={p.key} onClick={()=>{ const hit = productsAll.find(x=>x.key===p.key || (p.sku && x.sku===p.sku)); if (hit) setDrawerKey(hit.key); }} title="לחיצה פותחת את כרטיס המוצר" className={`transition-all cursor-pointer ${isDarkMode?'hover:bg-red-900/10':'hover:bg-red-50/50'}`}>
                         <td className="px-4 py-3.5">
                           <p className={`font-medium text-sm truncate max-w-[200px] ${isDarkMode?'text-slate-100':'text-slate-800'}`}>{p.name}</p>
                           {p.sku&&p.sku!==p.name&&<p className={`text-xs font-mono ${isDarkMode?'text-slate-600':'text-slate-400'}`}><SkuLink sku={p.sku}/>{p.inactive && <InactiveBadge isDarkMode={isDarkMode}/>}</p>}
