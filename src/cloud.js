@@ -31,7 +31,10 @@ let writableKeys = null; // null = everything (full access)
 
 // Keys that must stay on this device only.
 const LOCAL_ONLY = new Set(['geminiApiKey', 'theme', 'procurementColWidths', 'backupReminderSnoozedUntil', 'lastBackupDate', 'cloudLocalMode', 'procExcessSnapshot', 'custContactsCache']);
-const isSyncedKey = (k) => typeof k === 'string' && !LOCAL_ONLY.has(k) && !k.startsWith('sb-') && !k.startsWith('__cloud');
+// per-device: the year count's offline queue, caches and chosen session/zone, and the cached sign-in access —
+// syncing them would copy one phone's pending entries / zone to every other device (or wipe them on pull)
+const LOCAL_PREFIXES = ['sb-', '__cloud', 'yearCount', 'authAccess:'];
+const isSyncedKey = (k) => typeof k === 'string' && !LOCAL_ONLY.has(k) && !LOCAL_PREFIXES.some(p => k.startsWith(p));
 const isSyncedDataset = (k) => typeof k === 'string' && !k.startsWith('_trash_');
 
 const IDB_NAME = 'BizDataProDB', IDB_STORE = 'kv';
