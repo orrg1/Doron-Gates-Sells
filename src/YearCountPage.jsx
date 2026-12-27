@@ -199,6 +199,16 @@ const YearCountPage = ({ isDarkMode: dark, full = true, idbGet = null }) => {
   const btn = `inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold border ${dark ? 'border-slate-600 hover:bg-slate-700 text-slate-200' : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'}`;
   const primary = 'inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50';
   const input = `px-3 py-2 rounded-xl border text-sm ${dark ? 'bg-slate-900 border-slate-600 text-white' : 'bg-white border-slate-300'}`;
+  // computer, open session: items without a cost (added later, e.g. from the Priority document) get one, once per load
+  const costFillRef = useRef('');
+  useEffect(() => {
+    if (!full || !session || session.status === 'closed' || !navigator.onLine) return;
+    const missing = Object.values(book).filter(b => b.cost == null);
+    const tag = `${session.id}:${missing.length}`;
+    if (!missing.length || costFillRef.current === tag) return;
+    costFillRef.current = tag;
+    fillMissingCosts(session.id, missing, idbGet).then(n => { if (n) loadSession(session.id); }).catch(e => console.warn('count costs', e));
+  }, [full, session, book, idbGet, loadSession]);
   const ctx = { dark, card, muted, strong, btn, primary, input, me, full, session, rows, items, book, entries, setErr, loadSession, loadSessions, setSid, idbGet, putEntry, putItems, enqueue, queue, online, flush };
 
   const tabs = [['count', 'ספירה', ClipboardCheck], ...(full ? [['manage', 'ניהול ובקרה', ListChecks], ['priority', 'פריוריטי', Upload]] : []), ['guide', 'הדרכה', BookOpen]];
@@ -235,6 +245,23 @@ const YearCountPage = ({ isDarkMode: dark, full = true, idbGet = null }) => {
 };
 
 // ── creating a count: the list of items to count, with what Priority says and the cost (hidden from blind counters) ──
+// Cost per unit in ₪ for the count's money columns: last purchase price (in its currency, at today's rate),
+// otherwise the item card's average cost. Same source as when the session was created.
+const makeCostLookup = async (idbGet) => {
+  const cost = readJson('procurementCost', {}), cur = readJson('procurementCurrency', {}), rates = readJson('exchangeRates', {});
+  const extra = (idbGet ? await idbGet('procItemsExtra').catch(() => null) : null) || {};
+  const toILS = (c0, c1) => { const c = Number(c0); if (!(c > 0)) return null; const cc = c1 || 'ILS'; if (cc === 'ILS' || cc === '₪' || cc === 'ש"ח') return c; const r = Number(rates[cc]); return r > 0 ? c * r : null; };
+  return (k) => toILS(cost[k], cur[k]) ?? toILS(extra[k]?.cost, extra[k]?.cur) ?? (Number(extra[k]?.avgCost) > 0 ? Number(extra[k].avgCost) : null);
+};
+// fills the money column for items that came in without a cost (e.g. lines added from the Priority count document)
+const fillMissingCosts = async (sessionId, rowsNoCost, idbGet) => {
+  if (!rowsNoCost.length) return 0;
+  const look = await makeCostLookup(idbGet);
+  const ups = rowsNoCost.map(r => ({ session_id: sessionId, k: r.k, book: r.book ?? 0, cost: look(r.k) })).filter(r => r.cost != null);
+  for (let i = 0; i < ups.length; i += 500) { const r = await supabase.from('count_book').upsert(ups.slice(i, i + 500), { onConflict: 'session_id,k' }); if (r.error) throw r.error; }
+  return ups.length;
+};
+
 const NewSession = ({ card, strong, muted, input, primary, btn, setErr, loadSessions, setSid, idbGet, me }) => {
   const [name, setName] = useState(`ספירה שנתית ${new Date().getFullYear()}`);
   const [blind, setBlind] = useState(true);
@@ -717,6 +744,8 @@ const PriorityLink = ({ dark, card, muted, strong, btn, primary, input, me, sess
     const byK = {}; lines.filter(l => l.book != null).forEach(l => { byK[l.k] = (byK[l.k] || 0) + Number(l.book); });
     const ups = Object.entries(byK).map(([k, b]) => ({ session_id: session.id, k, book: b }));
     for (let i = 0; i < ups.length; i += 500) { const r = await supabase.from('count_book').upsert(ups.slice(i, i + 500), { onConflict: 'session_id,k' }); if (r.error) throw r.error; }
+    { const { data: nc } = await supabase.from('count_book').select('k,book').eq('session_id', session.id).is('cost', null).limit(20000);
+      await fillMissingCosts(session.id, nc || [], idbGet).catch(e => console.warn('count costs', e)); }
     const { error } = await supabase.from('count_sessions').update({ doc: { ...meta, at: new Date().toISOString(), by: me, lines: lines.map(({ i, k, n, book, kline }) => ({ i, k, n, book, kline: kline ?? null })) } }).eq('id', session.id);
     if (error) throw error;
     await loadSessions(); await loadSession(session.id);
