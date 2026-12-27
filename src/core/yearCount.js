@@ -178,3 +178,63 @@ export const movementsSince = (sinceIso, salesLines = [], purchaseLines = []) =>
   for (const l of purchaseLines) if (!l.junk && l.d >= d0 && l.k) { const m = out[l.k] ||= { out: 0, in: 0 }; m.in += Number(l.q) || 0; }
   return out;
 };
+
+// ─── The count as Priority's own export of the count document (same rows, same 33 columns, same order) ───
+// Only the counted quantity columns change; everything else stays as Priority wrote it. With `orig` (the file
+// exported from Priority, as rows) it is filled in place; without it the same layout is built from the pulled document.
+export const PRIORITY_COUNT_HEAD = ['תאריך', 'תעודה', 'מחסן', 'איתור', 'איזור במחסן', 'מעבר', 'טיפוס D/F/W', 'אחרונה', 'תיקון לתעודה', 'ספירה מחזורית', 'סטטוס', 'לטיפול', 'מספר שורות', 'חתימה', 'ת. חתימה', 'פרטים'];
+export const PRIORITY_COUNT_COLS = ['שורה', 'מק"ט', 'כמות שנספרה (מפעל)', 'תאור מוצר', "יח' (מפעל)", 'כמות מחושבת (מפעל)', 'הפרש ספירה (מפעל)', 'פק"ע/מנה', 'סטטוס', 'כמות שנספרה (קנ/מכ)', "יח' קניה/מכירה", 'אישור ספירה', 'מספר דף', 'הערות', 'פעולה/משטח', 'קוד תאריך (DC)', 'איתור', 'מס. אריזות', 'קוד סוג אריזה', 'עלות ש"ח', 'עלות $', 'מטבע תנועה', 'מהדורת מוצר', 'מהדורת עץ מוצר', 'הוכן אוטומטית?', 'ברקוד', 'ברקוד משטח', 'מחסן', 'קבוצה בפילוג ABC', 'שם יצרן מהמנה', 'שם מלא יצרן מהמנה', 'מק"ט ספק/יצרן מהמנה', 'פרטים מהמנה'];
+const excelDay = (iso) => { const t = Date.parse(String(iso || '').slice(0, 10) + 'T00:00:00Z'); return Number.isFinite(t) ? Math.round(t / 86400000) + 25569 : ''; };
+
+export const priorityCountFile = ({ lines = [], doc = {}, items = [], orig = null }) => {
+  const itemOf = Object.fromEntries(items.map(i => [i.k, i]));
+  const byLine = new Map(lines.map(l => [Number(l.i), l]));
+  const issues = [];
+  let aoa, head;
+  if (orig && orig.length) {
+    aoa = orig.map(r => r.slice());
+    const h = aoa.findIndex(r => r.some(c => String(c).trim() === 'שורה') && r.some(c => String(c).trim() === 'מק"ט'));
+    if (h < 0) return { error: 'בקובץ לא נמצאה שורת הכותרות של שורות הספירה (עמודות "שורה" ו"מק"ט")' };
+    head = { row: h, cols: aoa[h].map(c => String(c).trim()) };
+  } else {
+    const docRow = [excelDay(doc.date), doc.docno || '', doc.wh || '', 0, '', '', 'D', 'Y', '', '', '', '', lines.length, '', '', ''];
+    aoa = [PRIORITY_COUNT_HEAD.slice(), docRow, PRIORITY_COUNT_COLS.slice()];
+    lines.forEach(l => {
+      const it = itemOf[l.k] || {};
+      const unit = l.unit || it.unit || "יח'";
+      const r = new Array(PRIORITY_COUNT_COLS.length).fill('');
+      r[0] = l.i; r[1] = l.k; r[2] = 0; r[3] = l.n || it.n || ''; r[4] = unit; r[5] = l.book ?? 0; r[6] = 0; r[7] = '0'; r[8] = 'Goods';
+      r[9] = 0; r[10] = unit; r[16] = '0'; r[17] = 0; r[19] = '0.000'; r[20] = '0.000'; r[24] = 'Y'; r[25] = l.bc || it.barcode || l.k; r[27] = doc.wh || '';
+      aoa.push(r);
+    });
+    head = { row: 2, cols: PRIORITY_COUNT_COLS.slice() };
+  }
+  const col = (name) => head.cols.indexOf(name);
+  const cLine = col('שורה'), cK = col('מק"ט'), cQty = col('כמות שנספרה (מפעל)'), cBook = col('כמות מחושבת (מפעל)'), cDiff = col('הפרש ספירה (מפעל)');
+  const cQty2 = col('כמות שנספרה (קנ/מכ)'), cU1 = col("יח' (מפעל)"), cU2 = col("יח' קניה/מכירה");
+  if (cQty < 0) return { error: 'בקובץ אין עמודה "כמות שנספרה (מפעל)"' };
+  const seen = new Set();
+  let filled = 0, kept = 0, unitKept = [];
+  for (let r = head.row + 1; r < aoa.length; r++) {
+    const row = aoa[r];
+    const lineNo = Number(row[cLine]), k = String(row[cK] ?? '').trim();
+    if (!k && !Number.isFinite(lineNo)) continue;
+    const l = byLine.get(lineNo);
+    if (!l) { issues.push({ line: lineNo, k, kind: 'extra', msg: 'שורה שלא הייתה במסמך שנמשך לאתר — משכו את המסמך מחדש' }); continue; }
+    seen.add(lineNo);
+    if (String(l.k) !== k) { issues.push({ line: lineNo, k, kind: 'order', msg: `באתר בשורה הזו ${l.k} — הסדר לא תואם, לא ממלאים` }); continue; }
+    if (l.qty == null) { kept++; continue; } // not counted: left exactly as Priority exported it
+    row[cQty] = l.qty; filled++;
+    const book = Number(row[cBook]);
+    if (cDiff >= 0 && Number.isFinite(book)) row[cDiff] = Math.round((l.qty - book) * 1000) / 1000;
+    if (cQty2 >= 0) {
+      const same = cU1 < 0 || cU2 < 0 || String(row[cU1]).trim() === String(row[cU2]).trim();
+      const pack = Number(itemOf[k]?.pack);
+      if (same) row[cQty2] = l.qty;
+      else if (pack > 0) row[cQty2] = Math.round(l.qty / pack * 1000) / 1000;
+      else unitKept.push({ line: lineNo, k, u1: row[cU1], u2: row[cU2] });
+    }
+  }
+  lines.forEach(l => { if (!seen.has(Number(l.i)) && orig) issues.push({ line: l.i, k: l.k, kind: 'missing', msg: 'שורה שבאתר ולא בקובץ' }); });
+  return { aoa, headRow: head.row, issues, filled, kept, unitKept };
+};

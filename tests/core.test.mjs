@@ -89,3 +89,14 @@ test('substitutes: demand and stock move to the product ordered; the other is no
   assert.equal(pNew.subStock, 30);
   assert.ok(pNew.avgMonthly > plain.find(x => x.sku === 'NEW').avgMonthly); // the old model's history counts
 });
+
+test('Priority count file: same layout, quantity by line number, wrong order refused', async () => {
+  const { priorityCountFile, PRIORITY_COUNT_COLS } = await import('../src/core/yearCount.js');
+  const lines = [{ i: 1, k: 'A', n: 'א', book: 5, qty: 7 }, { i: 2, k: 'B', n: 'ב', book: 3, qty: null }];
+  const gen = priorityCountFile({ lines, doc: { docno: 'IC1', wh: 'Main', date: '2026-12-27' } });
+  assert.equal(gen.aoa[2].length, 33); assert.deepEqual(gen.aoa[2], PRIORITY_COUNT_COLS);
+  assert.equal(gen.aoa[3][2], 7); assert.equal(gen.aoa[3][6], 2); assert.equal(gen.aoa[4][2], 0); // uncounted left as exported
+  const orig = gen.aoa.map(r => r.slice()); orig[3][2] = 0; orig[4][1] = 'X';
+  const r2 = priorityCountFile({ lines, orig });
+  assert.equal(r2.aoa[3][2], 7); assert.equal(r2.issues.length, 1); assert.equal(r2.issues[0].kind, 'order');
+});

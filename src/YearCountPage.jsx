@@ -4,7 +4,7 @@ const loadXLSX = () => import('xlsx');
 import { ClipboardCheck, Search, ScanLine, Plus, Trash2, RotateCcw, Check, Users, Lock, Unlock, Eye, EyeOff, Upload, Download, Copy,
   BookOpen, AlertTriangle, X, MapPin, Play, Flag, RefreshCw, ListChecks, Loader2 } from 'lucide-react';
 import { supabase } from './cloud.js';
-import { countRows, needsRecount, rowsFromText, detectColumns, docLinesFrom, pasteColumn, verifyAgainst, itemMatcher, movementsSince, num } from './core/yearCount.js';
+import { countRows, needsRecount, rowsFromText, detectColumns, docLinesFrom, pasteColumn, verifyAgainst, itemMatcher, movementsSince, num, priorityCountFile } from './core/yearCount.js';
 import { SECOND_WH } from './core/warehouse.js';
 
 // ─── Year-end stock count ───
@@ -698,7 +698,7 @@ const ColumnPicker = ({ rows, cols, setCols, dark, muted, input, fields }) => {
   );
 };
 
-const PriorityLink = ({ dark, card, muted, strong, btn, primary, input, me, session, rows, items, setErr, loadSessions, loadSession }) => {
+const PriorityLink = ({ dark, card, muted, strong, btn, primary, input, me, session, rows, items, setErr, loadSessions, loadSession, idbGet }) => {
   const known = useMemo(() => new Set(items.map(i => i.k)), [items]);
   const [raw, setRaw] = useState(null), [cols, setCols] = useState(null);
   const [vraw, setVraw] = useState(null), [vcols, setVcols] = useState(null);
@@ -739,7 +739,8 @@ const PriorityLink = ({ dark, card, muted, strong, btn, primary, input, me, sess
     setBusy('');
   };
   const doc = session.doc;
-  const paste = useMemo(() => doc?.lines ? pasteColumn(doc.lines, rows) : null, [doc, rows]);
+  // always in the form's line order (the "שורה" column) — the pasted column must line up row for row
+  const paste = useMemo(() => doc?.lines ? pasteColumn(doc.lines.slice().sort((a, b) => Number(a.i) - Number(b.i)), rows) : null, [doc, rows]);
   const staleDoc = doc && rows.some(r => r.counted != null && r.counted !== 0 && !doc.lines.some(l => l.k === r.k));
   const saveDoc = async () => {
     const lines = docLinesFrom(raw, cols);
@@ -752,14 +753,43 @@ const PriorityLink = ({ dark, card, muted, strong, btn, primary, input, me, sess
     const txt = paste.lines.map(l => l.qty == null ? '' : String(l.qty)).join('\n');
     try { await navigator.clipboard.writeText(txt); setCopied(true); setTimeout(() => setCopied(false), 2500); } catch { setErr('ההעתקה נחסמה בדפדפן — השתמשו בקובץ ה-Excel'); }
   };
+  // the Excel in Priority's own layout (3 title rows, 33 columns, the form's line order) — only the counted columns filled
+  const [origFile, setOrigFile] = useState(null); // { name, rows } — the file exported from Priority, if loaded
+  const loadOrig = async (file) => {
+    try {
+      const XLSX = await loadXLSX();
+      const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: null, raw: true });
+      const test = priorityCountFile({ lines: paste.lines, doc, items, orig: rows });
+      if (test.error) { setErr(test.error); return; }
+      setOrigFile({ name: file.name, rows, issues: test.issues.length });
+    } catch (e) { setErr(`לא הצלחתי לקרוא את הקובץ: ${e.message || e}`); }
+  };
   const download = async () => {
     const XLSX = await loadXLSX();
-    const aoa = [['שורה', 'מק"ט', 'תיאור', 'לפי פריוריטי', 'כמות שנספרה', 'הערה']];
-    paste.lines.forEach(l => aoa.push([l.i, l.k, l.name, l.book, l.qty, l.status === 'uncounted' ? 'לא נספר' : l.status === 'dup' ? 'מופיע שוב — הכמות בשורה הראשונה' : l.status === 'unknown' ? 'לא ברשימת הספירה' : '']));
+    const res = priorityCountFile({ lines: paste.lines, doc, items, orig: origFile?.rows || null });
+    if (res.error) { setErr(res.error); return; }
     const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!views'] = [{ RTL: true }]; XLSX.utils.book_append_sheet(wb, ws, 'ספירה לפי הטופס');
-    const ws2 = XLSX.utils.aoa_to_sheet(paste.lines.map(l => [l.qty ?? ''])); XLSX.utils.book_append_sheet(wb, ws2, 'להדבקה');
-    XLSX.writeFile(wb, `${session.name} - להדבקה בפריוריטי.xlsx`);
+    const ws = XLSX.utils.aoa_to_sheet(res.aoa); ws['!views'] = [{ RTL: true }];
+    XLSX.utils.book_append_sheet(wb, ws, 'DataSheet');
+    if (res.issues.length) {
+      const w = XLSX.utils.aoa_to_sheet([['שורה', 'מק"ט', 'בעיה'], ...res.issues.map(x => [x.line, x.k, x.msg])]); w['!views'] = [{ RTL: true }];
+      XLSX.utils.book_append_sheet(wb, w, 'לא תואם — לבדוק');
+    }
+    const unc = paste.lines.filter(l => l.status === 'uncounted');
+    if (unc.length) {
+      const w = XLSX.utils.aoa_to_sheet([['שורה', 'מק"ט', 'תיאור', 'כמות מחושבת'], ...unc.map(l => [l.i, l.k, l.name, l.book])]); w['!views'] = [{ RTL: true }];
+      XLSX.utils.book_append_sheet(wb, w, 'לא נספרו');
+    }
+    if (paste.notInDoc.length) {
+      const w = XLSX.utils.aoa_to_sheet([['מק"ט', 'תיאור', 'נספר', 'לפי האתר'], ...paste.notInDoc.map(r => [r.k, r.n, r.counted, r.book])]); w['!views'] = [{ RTL: true }];
+      XLSX.utils.book_append_sheet(wb, w, 'נספרו ולא בטופס');
+    }
+    if (res.unitKept.length) {
+      const w = XLSX.utils.aoa_to_sheet([['שורה', 'מק"ט', "יח' (מפעל)", "יח' קניה/מכירה"], ...res.unitKept.map(x => [x.line, x.k, x.u1, x.u2])]); w['!views'] = [{ RTL: true }];
+      XLSX.utils.book_append_sheet(wb, w, 'יחידה שונה — קנ-מכ לא מולא');
+    }
+    XLSX.writeFile(wb, `${doc?.docno || session.name} - ספירה בפורמט פריוריטי.xlsx`);
   };
   const runVerify = async () => {
     const got = docLinesFrom(vraw, vcols);
@@ -814,8 +844,15 @@ const PriorityLink = ({ dark, card, muted, strong, btn, primary, input, me, sess
           </ul>
           <div className="flex flex-wrap gap-2">
             <button type="button" className={primary} onClick={copyCol}><Copy className="w-4 h-4" />{copied ? 'הועתק ✓' : 'העתק את עמודת הכמויות'}</button>
-            <button type="button" className={btn} onClick={download}><Download className="w-4 h-4" />Excel להדבקה</button>
+            <button type="button" className={btn} onClick={download}><Download className="w-4 h-4" />Excel בפורמט פריוריטי</button>
+            <label className={`${btn} cursor-pointer`} title="הקובץ שייצאתם מפריוריטי ממסך שורות הספירה — יחזור באותו מבנה בדיוק, רק עם הכמויות">
+              <Upload className="w-4 h-4" />{origFile ? `נטען: ${origFile.name}` : 'טען את הקובץ שייצאתם מפריוריטי (רשות)'}
+              <input type="file" accept=".xlsx,.xls" className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) loadOrig(f); e.target.value = ''; }} />
+            </label>
+            {origFile && <button type="button" className={`${btn} text-xs`} onClick={() => setOrigFile(null)}>בלי הקובץ</button>}
           </div>
+          {origFile && <p className={`text-xs ${origFile.issues ? 'text-red-600 font-semibold' : 'text-emerald-600'}`}>{origFile.issues ? `${origFile.issues} שורות בקובץ לא תואמות לאתר (מספר שורה / מק"ט) — הן לא ימולאו, ומפורטות בדף "לא תואם" בקובץ. כדאי למשוך את המסמך מחדש.` : '✓ כל השורות בקובץ תואמות לאתר לפי מספר שורה ומק"ט'}</p>}
+          <p className={`text-xs ${muted}`}>ה-Excel זהה לקובץ שפריוריטי מייצא: אותן שורות כותרת, אותן 33 עמודות, אותו סדר לפי "שורה". מולאו רק "כמות שנספרה" ו"הפרש ספירה". שורות שלא נספרו נשארות כמו בפריוריטי, ומפורטות בדף נפרד.</p>
           <p className={`text-xs ${muted}`}>בפריוריטי: עומדים על השורה הראשונה בעמודת הכמות שנספרה, ומדביקים (Ctrl+V). הכמויות נכנסות לפי הסדר.</p>
         </div>
       )}
