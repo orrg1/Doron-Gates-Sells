@@ -30,7 +30,7 @@ export const AREA_LABEL = { gadish: 'מחסן גדיש', stockcount: 'ספירת
 let writableKeys = null; // null = everything (full access)
 
 // Keys that must stay on this device only.
-const LOCAL_ONLY = new Set(['geminiApiKey', 'theme', 'procurementColWidths', 'backupReminderSnoozedUntil', 'lastBackupDate', 'cloudLocalMode', 'procExcessSnapshot', 'custContactsCache']);
+const LOCAL_ONLY = new Set(['geminiApiKey', 'theme', 'procurementColWidths', 'backupReminderSnoozedUntil', 'lastBackupDate', 'cloudLocalMode', 'procExcessSnapshot', 'custContactsCache', 'mobileNavPins']);
 // per-device: the year count's offline queue, caches and chosen session/zone, and the cached sign-in access —
 // syncing them would copy one phone's pending entries / zone to every other device (or wipe them on pull)
 const LOCAL_PREFIXES = ['sb-', '__cloud', 'yearCount', 'authAccess:'];

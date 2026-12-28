@@ -5,6 +5,7 @@ import { aiToolDeclarations, runAiTool, AI_SYSTEM_PROMPT } from './core/aiTools.
 import { installResizableColumns } from './resizableColumns.js';
 import { installMobileTables } from './mobileTables.js';
 import { installTapTips } from './tapTips.js';
+const CatalogPage = React.lazy(() => import('./CatalogPage.jsx'));
 import ClothingPage from './ClothingPage.jsx';
 import GadishPage from './GadishPage.jsx';
 import SyncCenter, { usePrioritySync, SyncBanner } from './SyncCenter.jsx';
@@ -2676,7 +2677,43 @@ const SubstitutePanel = ({ p, subs, setSub, productsAll, stockMap, isDarkMode, o
   );
 };
 
-const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWarehouses = null, sharedSalesLines = null, cardRequest = null, isVisible = true, onShowPage = null, requestedFocus = null, requestedView = null, onRequestedViewHandled, onOpenSyncCenter, onSalesLinesChange, onCustomersChange, salesData: salesDataRaw, suppliersData = [], onOpenSupplierAnalytics, isDarkMode, apiKey, costMap, setCostMap, currencyMap, setCurrencyMap, exchangeRates, jumpTo, onJumpToSales, excludeCurrentMonth, otherSources = [] }) => {
+// short labels for the phone bottom bar
+const NAV_SHORT = { overview:'סקירה', sales:'מכירות', customers:'לקוחות', products:'מוצרים', procurement:'רכש', warehouses:'מחסנים', stockcount:'ספירה', yearcount:'ספירה שנתית', summary:'רווח והפסד', clothing:'ביגוד' };
+const NavPinsEditor = ({ items, pins, onSave, onReset, onClose, isDarkMode }) => {
+  const [sel, setSel] = useState(pins);
+  const MAX = 5;
+  const toggle = (id) => setSel(s => s.includes(id) ? s.filter(x => x !== id) : s.length >= MAX ? s : [...s, id]);
+  const move = (id, d) => setSel(s => { const i = s.indexOf(id), j = i + d; if (i < 0 || j < 0 || j >= s.length) return s; const n = s.slice(); [n[i], n[j]] = [n[j], n[i]]; return n; });
+  const muted = isDarkMode ? 'text-slate-400' : 'text-slate-500';
+  const ordered = [...sel.map(id => items.find(n => n.id === id)).filter(Boolean), ...items.filter(n => !sel.includes(n.id))];
+  return createPortal(
+    <div className="fixed inset-0 z-[60] flex items-end md:items-center justify-center" role="dialog" aria-modal="true" aria-label="התאמת התפריט התחתון" dir="rtl">
+      <div className="absolute inset-0 bg-black/50" onClick={onClose}/>
+      <div className={`relative w-full md:max-w-md rounded-t-2xl md:rounded-2xl p-4 pb-[max(16px,env(safe-area-inset-bottom))] max-h-[85vh] overflow-y-auto ${isDarkMode ? 'bg-slate-900 text-slate-100' : 'bg-white text-slate-800'}`}>
+        <div className="flex items-center justify-between mb-1"><h2 className="font-bold">התפריט התחתון בטלפון</h2>
+          <button type="button" onClick={onClose} aria-label="סגור" className={`p-2 rounded-lg ${muted}`}><X className="w-4 h-4"/></button></div>
+        <p className={`text-xs mb-3 ${muted}`}>בחרו עד {MAX} מסכים וסדרו אותם — הראשון ברשימה יהיה מימין. כל השאר נשארים תחת "עוד". נשמר בטלפון הזה בלבד.</p>
+        <ul className="space-y-1.5">
+          {ordered.map(n => { const on = sel.includes(n.id), i = sel.indexOf(n.id); return (
+            <li key={n.id} className={`flex items-center gap-2 rounded-xl border px-3 py-2 ${on ? (isDarkMode ? 'border-blue-500/50 bg-blue-500/10' : 'border-blue-300 bg-blue-50') : (isDarkMode ? 'border-slate-700' : 'border-slate-200')}`}>
+              <label className="flex items-center gap-2 flex-1 cursor-pointer text-sm font-medium">
+                <input type="checkbox" checked={on} disabled={!on && sel.length >= MAX} onChange={() => toggle(n.id)}/>
+                <n.icon className="w-4 h-4"/>{n.label}{on && <span className={`text-[11px] ${muted}`}>· {i + 1}</span>}
+              </label>
+              {on && <><button type="button" onClick={() => move(n.id, -1)} disabled={i === 0} aria-label={`הזז את ${n.label} למעלה`} className={`p-1.5 rounded-lg border text-xs disabled:opacity-30 ${isDarkMode ? 'border-slate-600' : 'border-slate-300'}`}>▲</button>
+                <button type="button" onClick={() => move(n.id, 1)} disabled={i === sel.length - 1} aria-label={`הזז את ${n.label} למטה`} className={`p-1.5 rounded-lg border text-xs disabled:opacity-30 ${isDarkMode ? 'border-slate-600' : 'border-slate-300'}`}>▼</button></>}
+            </li>); })}
+        </ul>
+        {sel.length >= MAX && <p className={`text-xs mt-2 ${muted}`}>נבחרו {MAX} — כדי להוסיף מסך אחר, בטלו אחד.</p>}
+        <div className="flex items-center gap-2 mt-4">
+          <button type="button" disabled={!sel.length} onClick={() => onSave(sel)} className="flex-1 py-2.5 rounded-xl bg-blue-600 text-white font-semibold text-sm disabled:opacity-40">שמור</button>
+          <button type="button" onClick={onReset} className={`px-3 py-2.5 rounded-xl border text-sm ${isDarkMode ? 'border-slate-600' : 'border-slate-300'}`}>ברירת מחדל</button>
+        </div>
+      </div>
+    </div>, document.body);
+};
+
+const ProcurementPage = ({ onCatalog = null, onOpenCustomer = null, customerCards = {}, onOpenWarehouses = null, sharedSalesLines = null, cardRequest = null, isVisible = true, onShowPage = null, requestedFocus = null, requestedView = null, onRequestedViewHandled, onOpenSyncCenter, onSalesLinesChange, onCustomersChange, salesData: salesDataRaw, suppliersData = [], onOpenSupplierAnalytics, isDarkMode, apiKey, costMap, setCostMap, currencyMap, setCurrencyMap, exchangeRates, jumpTo, onJumpToSales, excludeCurrentMonth, otherSources = [] }) => {
   const [stockMap, setStockMap] = useState(() => { try { return JSON.parse(localStorage.getItem('procurementStock')||'{}'); } catch { return {}; } });
   // SKU → product name, captured from the inventory file. Needed so items
   // that are in stock but never appear in sales can still be shown by name
@@ -3591,6 +3628,16 @@ const ProcurementPage = ({ onOpenCustomer = null, customerCards = {}, onOpenWare
     if (hits.length === 1 || exact.length === 1) setDrawerKey((exact[0] || hits[0]).key);
     setJumpPending(null);
   }, [jumpPending, productsAll]);
+  // the "מוצרים" page: one light row per item the site knows (incl. never sold / inactive), searchable by barcode and supplier codes
+  useEffect(() => {
+    if (!onCatalog) return;
+    const supCodes = {};
+    Object.values(supInfo.supPart || {}).forEach(m => Object.entries(m || {}).forEach(([k, c]) => { if (c) (supCodes[k] ||= []).push(c); }));
+    onCatalog(productsAll.map(p => ({ key: p.key, sku: p.sku || '', name: p.name || '', family: p.family || itemsExtra?.[p.sku]?.fam || '',
+      stock: p.currentStock ?? null, incoming: p.incomingQty || 0, avg: p.avgMonthly || 0, lastSale: p.lastSalePriority || '',
+      supplier: p.supplier || '', cost: p.unitCost || 0, inactive: !!p.inactive, noSales: !!p.noSales, isNew: !!p.isNew,
+      barcode: itemsExtra?.[p.sku]?.barcode || '', supCodes: (supCodes[p.sku] || []).join(' ') })));
+  }, [productsAll, onCatalog, itemsExtra, supInfo]);
   // A SKU clicked anywhere on the site (App → cardRequest): open its card, even while this page is hidden
   const [cardPending, setCardPending] = useState(null);
   const [cardMissing, setCardMissing] = useState(null);
@@ -7144,7 +7191,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
       })()}
 
       {/* ── Settings & files: a side panel (doesn't push the screen down) ── */}
-        {settingsOpen && createPortal(
+        {settingsOpen && isVisible && createPortal(
           <div className="fixed inset-0 z-[60]" dir="rtl" role="dialog" aria-modal="true" aria-label="הגדרות וקבצים">
             <div className="absolute inset-0 bg-black/40" onClick={()=>setSettingsOpen(false)}/>
             <aside className={`absolute left-0 top-0 h-full w-full max-w-4xl overflow-y-auto shadow-2xl ${isDarkMode?'bg-slate-900 text-slate-200':'bg-slate-50'}`}>
@@ -8709,6 +8756,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
   // Product card from anywhere: the procurement page stays mounted (hidden) once used, and opens its drawer on request
   const [procMounted, setProcMounted] = useState(false);
   const [cardReq, setCardReq] = useState(null);
+  const [catalogRows, setCatalogRows] = useState([]); // the "מוצרים" page, filled by the procurement model
   const openProductCard = useCallback((sku) => { if (!sku) return; setProcMounted(true); setCardReq({ sku: String(sku), ts: Date.now() }); }, []);
   const reloadItemsExtra = () => { try { setCardNamesApp(JSON.parse(localStorage.getItem('procurementNames') || '{}') || {}); } catch { /* keep */ } return idbGet('procItemsExtra').then(v => { if (v && typeof v === 'object') setItemsExtraApp(v); }).catch(() => {}); };
   useEffect(() => { reloadItemsExtra(); }, []);
@@ -8755,6 +8803,10 @@ const App = ({ access = { full: true, areas: [] } }) => {
   // phone bottom bar: while a year count is open (counting / review) "ספירה" opens it; otherwise the daily warehouses screen (spot count stays under "עוד")
   const [yearCountLive, setYearCountLive] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  // phone bottom bar: the person picks which screens (up to 5, in order) — kept on this device only
+  const [navPins, setNavPinsState] = useState(() => { try { const v = JSON.parse(localStorage.getItem('mobileNavPins') || 'null'); return Array.isArray(v) && v.length ? v : null; } catch { return null; } });
+  const setNavPins = (v) => { setNavPinsState(v); try { if (v) localStorage.setItem('mobileNavPins', JSON.stringify(v)); else localStorage.removeItem('mobileNavPins'); } catch { /* best-effort */ } };
+  const [navEditOpen, setNavEditOpen] = useState(false);
   useEffect(() => {
     let alive = true;
     supabase.from('count_sessions').select('id').in('status', ['counting', 'review']).limit(1)
@@ -8830,7 +8882,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
 
   const [activeTab, setActiveTabRaw] = useState(() => (full ? 'overview' : (allowedTabs[0] || 'none')));
   const setActiveTab = useCallback((t) => setActiveTabRaw(prev => { const v = typeof t === 'function' ? t(prev) : t; return (full || allowedTabs.includes(v)) ? v : prev; }), [full]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (activeTab === 'procurement') setProcMounted(true); }, [activeTab]);
+  useEffect(() => { if (activeTab === 'procurement' || activeTab === 'products') setProcMounted(true); }, [activeTab]);
   // "חובות לקוחות" lives inside "לקוחות" now — old links / saved state land on that section
   useEffect(() => { if (activeTab === 'debts') { setCustSection('debts'); setActiveTabRaw('customers'); } }, [activeTab]);
   // health score per customer (0–100) — computed only when the customers area is open
@@ -8946,7 +8998,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
 
   const [availableDates, setAvailableDates] = useState([]);
   // header: the date filter / "current month not final" only where they change the screen; "data as of" = last sales date
-  const datesMatter = !['overview','warehouses','stockcount','yearcount','clothing'].includes(activeTab);
+  const datesMatter = !['overview','products','warehouses','stockcount','yearcount','clothing'].includes(activeTab);
   const dataAsOf = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10); let last = '';
     for (const l of procSalesLinesRaw) if (l.d && l.d <= today && l.d > last) last = l.d;
@@ -10045,13 +10097,14 @@ const App = ({ access = { full: true, areas: [] } }) => {
     { id:'sales', label:'מכירות', icon:TrendingUp, color:'text-blue-400', group:'מכירות ולקוחות' },
     { id:'customers', label:'לקוחות', icon:User, color:'text-pink-400', group:'מכירות ולקוחות' },
     // "רכש וספקים" and "תכנון רכש" are one screen now; the old spend analytics stay reachable from "מחירי רכש".
+    { id:'products', label:'מוצרים', icon:Package, color:'text-cyan-400', group:'רכש ומלאי' },
     { id:'procurement', label:'רכש', icon:ShoppingCart, color:'text-orange-400', group:'רכש ומלאי' },
     { id:'warehouses', label:'מחסנים', icon:Warehouse, color:'text-amber-400', group:'רכש ומלאי' },
     { id:'stockcount', label:'ספירת מלאי', icon:ClipboardList, color:'text-emerald-400', group:'רכש ומלאי' },
     { id:'yearcount', label:'ספירה שנתית', icon:ClipboardCheck, color:'text-emerald-500', group:'רכש ומלאי' },
     { id:'summary', label:'רווח והפסד', icon:BarChart3, color:'text-violet-400', group:'כספים ומפעל' },
     { id:'clothing', label:'ביגוד עובדים', icon:Shirt, color:'text-teal-400', group:'כספים ומפעל' },
-  ].filter(n => full || allowedTabs.includes(n.id));
+  ].filter(n => full || allowedTabs.includes(n.id) || (n.id === 'products' && allowedTabs.includes('procurement')));
 
   if (!idbReady) {
     return (
@@ -10093,7 +10146,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
           <div className={`relative p-3 pt-[max(12px,env(safe-area-inset-top))] flex items-start gap-2 shadow-xl ${isDarkMode?'bg-slate-900':'bg-white'}`}>
             <div className="flex-1 min-w-0" data-global-search>
               <React.Suspense fallback={null}><GlobalSearch isDarkMode={isDarkMode} salesLines={procSalesLines} customers={priorityCustomers} idbGet={idbGet}
-                onProduct={(sku)=>{ setMobileSearchOpen(false); jumpToProcurement(sku); }} onCustomer={(id)=>{ setMobileSearchOpen(false); setCustCardId(id); }}
+                onProduct={(sku)=>{ setMobileSearchOpen(false); openProductCard(sku); }} onCustomer={(id)=>{ setMobileSearchOpen(false); setCustCardId(id); }}
                 onProc={(view, id)=>{ setMobileSearchOpen(false); if (view==='suppliers') jumpToVendor(id); else { setProcView(view); setActiveTab('procurement'); } }}/></React.Suspense>
             </div>
             <button type="button" onClick={()=>setMobileSearchOpen(false)} aria-label="סגור חיפוש" className={`p-2.5 rounded-xl ${isDarkMode?'text-slate-300 bg-slate-800':'text-slate-600 bg-slate-100'}`}><X className="w-4 h-4"/></button>
@@ -10101,9 +10154,12 @@ const App = ({ access = { full: true, areas: [] } }) => {
         </div>
       )}
 
+      {navEditOpen && <NavPinsEditor items={navItems} pins={navPins || (full ? ['overview','sales','customers','procurement', yearCountLive ? 'yearcount' : 'warehouses'] : navItems.slice(0,5).map(n=>n.id)).filter(id => navItems.some(n => n.id === id))}
+        onSave={(v)=>{ setNavPins(v); setNavEditOpen(false); }} onReset={()=>{ setNavPins(null); setNavEditOpen(false); }} onClose={()=>setNavEditOpen(false)} isDarkMode={isDarkMode}/>}
+
       {/* Phone bottom navigation — the main screens one tap away; "עוד" opens the full menu */}
       <nav aria-label="ניווט ראשי" className={`md:hidden fixed bottom-0 inset-x-0 z-30 border-t flex items-stretch justify-around pb-[env(safe-area-inset-bottom)] ${isDarkMode?'bg-slate-900 border-slate-800':'bg-white border-slate-200'}`}>
-        {(full ? [['overview','סקירה'],['sales','מכירות'],['customers','לקוחות'],['procurement','רכש'],yearCountLive ? ['yearcount','ספירה'] : ['warehouses','מחסנים']] : navItems.map(n => [n.id, n.label])).map(([id,short])=>{
+        {(navPins ? navPins.filter(id => navItems.some(n => n.id === id)).map(id => [id, NAV_SHORT[id] || id]) : full ? [['overview','סקירה'],['sales','מכירות'],['customers','לקוחות'],['procurement','רכש'],yearCountLive ? ['yearcount','ספירה'] : ['warehouses','מחסנים']] : navItems.slice(0, 5).map(n => [n.id, NAV_SHORT[n.id] || n.label])).map(([id,short])=>{
           const item = navItems.find(n=>n.id===id); if (!item) return null; const on = activeTab===id;
           return (
             <button key={id} type="button" aria-current={on?'page':undefined} onClick={()=>{setActiveTab(id);resetFilters();setBackToOverview(false);}}
@@ -10152,6 +10208,10 @@ const App = ({ access = { full: true, areas: [] } }) => {
           ))}
         </nav>
         <div className={`p-3 border-t border-white/10 space-y-2`}>
+          <button type="button" onClick={()=>{ setNavEditOpen(true); setIsMobileMenuOpen(false); }}
+            className="md:hidden w-full flex items-center gap-3 p-2.5 rounded-xl hover:bg-white/10 text-sm font-medium text-slate-300">
+            <Settings className="w-5 h-5 text-slate-400 shrink-0"/>התאמת התפריט התחתון
+          </button>
           {full && <button type="button" onClick={requestPrioritySync} title="סנכרון מ-Priority: סנכרון עכשיו או של חלק אחד, מצב, מכסת שורות והיסטוריה"
             className={`w-full flex items-center gap-3 p-2.5 rounded-xl transition-colors group hover:bg-white/10 ${isSidebarCollapsed?'justify-center':''}`}>
             {prioritySync.busy ? <Loader2 className="w-5 h-5 text-blue-400 shrink-0 animate-spin"/> : prioritySync.problem ? <AlertTriangle className="w-5 h-5 text-red-400 shrink-0"/> : <Activity className="w-5 h-5 text-emerald-400 shrink-0 group-hover:text-emerald-300"/>}
@@ -10195,7 +10255,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
             {/* Global search — across products (sales) and suppliers */}
             {full && <div className="hidden md:block w-80 lg:w-96" data-global-search>
               <React.Suspense fallback={null}><GlobalSearch isDarkMode={isDarkMode} salesLines={procSalesLines} customers={priorityCustomers} idbGet={idbGet}
-                onProduct={(sku)=>jumpToProcurement(sku)} onCustomer={setCustCardId}
+                onProduct={(sku)=>openProductCard(sku)} onCustomer={setCustCardId}
                 onProc={(view, id)=>{ if (view==='suppliers') jumpToVendor(id); else { setProcView(view); setActiveTab('procurement'); } }}/></React.Suspense>
             </div>}
             {/* Phone: search opens over the header */}
@@ -10341,10 +10401,12 @@ const App = ({ access = { full: true, areas: [] } }) => {
             />
           )}
 
+          {activeTab==='products' && <React.Suspense fallback={null}><CatalogPage rows={catalogRows} isDarkMode={isDarkMode} onOpen={openProductCard} loading={!catalogRows.length}/></React.Suspense>}
+
           {/* Procurement Planning */}
           {(activeTab==='procurement' || procMounted) && (
             <div style={activeTab==='procurement' ? undefined : { display:'none' }}>
-            <ProcurementPageMemo onOpenCustomer={setCustCardId} customerCards={priorityCustomers} onOpenWarehouses={openWarehouses} sharedSalesLines={procSalesLinesRaw} cardRequest={cardReq} isVisible={activeTab==='procurement'} onShowPage={()=>setActiveTab('procurement')} requestedView={procView} onRequestedViewHandled={()=>setProcView(null)} requestedFocus={procFocusReq} onOpenSyncCenter={requestPrioritySync} onSalesLinesChange={setProcSalesLines} onCustomersChange={setPriorityCustomers} salesData={salesFileData} suppliersData={suppliersData} onOpenSupplierAnalytics={()=>setActiveTab('suppliers')} isDarkMode={isDarkMode} apiKey={apiKey} costMap={costMap} setCostMap={setCostMap} currencyMap={currencyMap} setCurrencyMap={setCurrencyMap} exchangeRates={exchangeRates} jumpTo={procurementJumpTo} onJumpToSales={jumpToSales} excludeCurrentMonth={excludeCurrentMonth} otherSources={otherSources} />
+            <ProcurementPageMemo onCatalog={setCatalogRows} onOpenCustomer={setCustCardId} customerCards={priorityCustomers} onOpenWarehouses={openWarehouses} sharedSalesLines={procSalesLinesRaw} cardRequest={cardReq} isVisible={activeTab==='procurement'} onShowPage={()=>setActiveTab('procurement')} requestedView={procView} onRequestedViewHandled={()=>setProcView(null)} requestedFocus={procFocusReq} onOpenSyncCenter={requestPrioritySync} onSalesLinesChange={setProcSalesLines} onCustomersChange={setPriorityCustomers} salesData={salesFileData} suppliersData={suppliersData} onOpenSupplierAnalytics={()=>setActiveTab('suppliers')} isDarkMode={isDarkMode} apiKey={apiKey} costMap={costMap} setCostMap={setCostMap} currencyMap={currencyMap} setCurrencyMap={setCurrencyMap} exchangeRates={exchangeRates} jumpTo={procurementJumpTo} onJumpToSales={jumpToSales} excludeCurrentMonth={excludeCurrentMonth} otherSources={otherSources} />
             </div>
           )}
 
