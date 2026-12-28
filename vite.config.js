@@ -2,11 +2,17 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 
+// one stamp per build: shown in the sidebar, and written to version.json so open pages can tell a new version
+// is out and show "יש גרסה חדשה — רענן" (src/UpdateBanner.jsx)
+const BUILD_TIME = new Date().toISOString()
+const versionFile = { name: 'version-file', generateBundle() { this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ v: BUILD_TIME }) }) } }
+
 // https://vitejs.dev/config/
 export default defineConfig({
   base: "/Doron-Gates-Sells/", // שם הריפו שלך בגיטהאב
   plugins: [
     react(),
+    versionFile,
     // "Add to home screen" + the site's files kept on the phone, so it opens fast and also without reception
     // (the data itself still comes from the server; counts typed offline wait on the phone — see YearCountPage)
     VitePWA({
@@ -43,5 +49,5 @@ export default defineConfig({
     },
   },
   // Shown in the sidebar, so it is easy to see whether the browser runs the latest version.
-  define: { __BUILD_TIME__: JSON.stringify(new Date().toISOString()) },
+  define: { __BUILD_TIME__: JSON.stringify(BUILD_TIME) },
 })
