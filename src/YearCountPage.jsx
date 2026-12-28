@@ -536,18 +536,23 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
   const byZone = {}, byWho = {};
   live.forEach(e => { byZone[e.zone] = (byZone[e.zone] || 0) + 1; byWho[e.by] = (byWho[e.by] || 0) + 1; });
   const lastAt = live.reduce((a, e) => e.at > a ? e.at : a, '');
+  const lastAtOf = useMemo(() => { const m = {}; entries.forEach(e => { if (!e.deleted && (!m[e.k] || e.at > m[e.k])) m[e.k] = e.at; }); return m; }, [entries]);
   const shown = useMemo(() => {
     let list = rows;
     if (filter === 'diff') list = list.filter(r => r.diff);
     else if (filter === 'neg') list = list.filter(isNeg);
     else if (filter === 'uncounted') list = list.filter(r => r.counted == null);
+    else if (filter === 'counted') list = list.filter(r => r.counted != null);
+    else if (filter === 'gadishCounted') list = list.filter(r => r.byZone?.gadish != null);
     else if (filter === 'recount') list = list.filter(r => r.recount && !r.approved);
     else if (filter === 'suggest') list = list.filter(r => !r.recount && needsRecount(r, st));
     else if (filter === 'added') list = list.filter(r => (r.flags || []).includes('added'));
     else if (filter === 'approved') list = list.filter(r => r.approved);
     if (q.trim()) { const m = itemMatcher(q); list = list.filter(m); }
+    // what was counted: latest first (to follow the counters); otherwise the biggest money gaps first
+    if (filter === 'counted' || filter === 'gadishCounted') return [...list].sort((a, b) => String(lastAtOf[b.k] || '').localeCompare(String(lastAtOf[a.k] || '')));
     return [...list].sort((a, b) => Math.abs(b.value || 0) - Math.abs(a.value || 0) || Math.abs(b.diff || 0) - Math.abs(a.diff || 0));
-  }, [rows, filter, q, st]);
+  }, [rows, filter, q, st, lastAtOf]);
   const exportReport = async () => {
     const XLSX = await loadXLSX();
     const aoa = [['מק"ט', 'תיאור', 'לפי המערכת', 'נספר', 'הפרש', 'שווי הפרש ₪', 'עלות ליחידה ₪', 'ספירה', 'מאושר', 'סופרים', 'סימונים']];
@@ -571,7 +576,8 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
       <button type="button" className={primary} onClick={() => { if (window.confirm?.('לסגור את הספירה? אחרי זה אי אפשר לרשום יותר.')) upd({ status: 'closed', closed_at: new Date().toISOString() }); }}><Lock className="w-4 h-4" />סגור ספירה</button></>,
     closed: <button type="button" className={btn} onClick={() => upd({ status: 'review', closed_at: null })}><Unlock className="w-4 h-4" />פתח מחדש</button>,
   };
-  const F = [['diff', `עם הפרש (${withDiff.length})`], ['suggest', `מומלץ לספור שוב (${suggest.length})`], ['recount', `בספירה חוזרת (${rows.filter(r => r.recount && !r.approved).length})`],
+  const gadishCounted = rows.filter(r => r.byZone?.gadish != null).length;
+  const F = [['counted', `נספרו (${counted.length})`], ...(gadishZone && gadishCounted ? [['gadishCounted', `נספרו ב${SECOND_WH} (${gadishCounted})`]] : []), ['diff', `עם הפרש (${withDiff.length})`], ['suggest', `מומלץ לספור שוב (${suggest.length})`], ['recount', `בספירה חוזרת (${rows.filter(r => r.recount && !r.approved).length})`],
     ['neg', `היו במינוס (${negAll})`], ['uncounted', `לא נספרו (${rows.length - counted.length})`], ['added', `נוספו בספירה (${rows.filter(r => (r.flags || []).includes('added')).length})`], ['approved', `מאושרים (${rows.filter(r => r.approved).length})`], ['all', `הכל (${rows.length})`]];
   return (
     <div className="space-y-4">
