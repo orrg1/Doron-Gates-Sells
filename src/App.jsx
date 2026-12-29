@@ -4861,12 +4861,18 @@ const renderProductRow = (p) => {
                 <section>
                   <h3 className={`text-sm font-bold mb-2 ${strong}`}>עסקאות אחרונות</h3>
                   <div className={`rounded-xl border overflow-hidden text-sm ${isDarkMode?'border-slate-700':'border-slate-200'}`}>
-                    <div className={`grid gap-2 px-3 py-2 text-xs font-semibold ${isDarkMode?'bg-slate-900/60 text-slate-400':'bg-slate-50 text-slate-500'}`} style={{gridTemplateColumns:'70px minmax(0,1fr) 56px 90px'}}>{sortHead('drawerLines','d','תאריך',{firstDir:'desc'})}{sortHead('drawerLines','c','לקוח')}{sortHead('drawerLines','q','כמות',{firstDir:'desc'})}{sortHead('drawerLines','inv','חשבונית')}</div>
-                    {sortRows('drawerLines', lines).map((l,i) => (
-                      <div key={i} className={`grid gap-2 px-3 py-2 ${isDarkMode?'border-t border-slate-700':'border-t border-slate-100'}`} style={{gridTemplateColumns:'70px minmax(0,1fr) 56px 90px'}}>
+                    <div className={`grid gap-2 px-3 py-2 text-xs font-semibold ${isDarkMode?'bg-slate-900/60 text-slate-400':'bg-slate-50 text-slate-500'}`} style={{gridTemplateColumns:'70px minmax(0,1fr) 56px 76px 90px'}}>{sortHead('drawerLines','d','תאריך',{firstDir:'desc'})}{sortHead('drawerLines','c','לקוח')}{sortHead('drawerLines','q','כמות',{firstDir:'desc'})}{sortHead('drawerLines','unit','מחיר ליח׳',{firstDir:'desc'})}{sortHead('drawerLines','inv','חשבונית')}</div>
+                    {sortRows('drawerLines', lines, { unit: l => (l.q ? l.v / l.q : null) }).map((l,i) => (
+                      <div key={i} className={`grid gap-2 px-3 py-2 ${isDarkMode?'border-t border-slate-700':'border-t border-slate-100'}`} style={{gridTemplateColumns:'70px minmax(0,1fr) 56px 76px 90px'}}>
                         <span className={muted}>{isoToDisplay(l.d)}</span>
                         <span className={`truncate ${strong}`} title={lineNote(l) ? `${l.c} — הערה בחשבונית: ${lineNote(l)}` : l.c}>{l.c}{lineNote(l) && <span className={`block text-[11px] font-normal truncate ${isDarkMode?'text-amber-300':'text-amber-700'}`}>הערה בחשבונית: {lineNote(l)}</span>}</span>
                         <b className={`tabular-nums ${l.q<0?(isDarkMode?'text-red-300':'text-red-700'):strong}`}>{l.q<0?`${l.q} (החזרה)`:l.q}</b>
+                        {(() => { // price per unit on this invoice line: line amount (after line discount, before VAT) ÷ quantity
+                          const u = l.q ? l.v / l.q : null;
+                          if (u == null || !Number.isFinite(u)) return <span className={muted}>—</span>;
+                          const low = p.unitCost > 0 && u > 0 && u < p.unitCost;
+                          return <span className={`tabular-nums ${low ? 'text-red-600 font-bold' : strong}`} title={low ? `נמוך מעלות הקנייה (₪${Math.round(p.unitCost*100)/100})` : 'סכום השורה ÷ כמות, אחרי הנחת שורה, לפני מע"מ'}>₪{(Math.round(u*100)/100).toLocaleString('he-IL')}</span>;
+                        })()}
                         <span className={`text-xs font-mono ${muted}`}>{l.inv}</span>
                       </div>
                     ))}
