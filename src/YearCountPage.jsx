@@ -262,6 +262,68 @@ const fillMissingCosts = async (sessionId, rowsNoCost, idbGet) => {
   return ups.length;
 };
 
+// ─── Who counted what: every entry of the session, newest first (read only) ───
+const EntryLog = ({ entries, rows, zones, dark, card, muted, strong, input, btn }) => {
+  const [open, setOpen] = useState(false);
+  const [who, setWho] = useState('');
+  const [zone, setZone] = useState('');
+  const [day, setDay] = useState('');
+  const [q, setQ] = useState('');
+  const [limit, setLimit] = useState(200);
+  const nameOf = useMemo(() => Object.fromEntries(rows.map(r => [r.k, r.n])), [rows]);
+  const zoneName = (id) => zones.find(z => z.id === id)?.name || id || '—';
+  const short = (e) => String(e || '').split('@')[0];
+  const dayOf = (iso) => { try { return new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' }); } catch { return String(iso).slice(0, 10); } };
+  const time = (iso) => { try { return new Date(iso).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return iso; } };
+  const people = useMemo(() => [...new Set(entries.map(e => e.by).filter(Boolean))].sort(), [entries]);
+  const days = useMemo(() => [...new Set(entries.map(e => dayOf(e.at)))].sort().reverse(), [entries]); // eslint-disable-line react-hooks/exhaustive-deps
+  const list = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    return entries.filter(e => (!who || e.by === who) && (!zone || e.zone === zone) && (!day || dayOf(e.at) === day)
+      && (!t || String(e.k).toLowerCase().includes(t) || String(nameOf[e.k] || '').toLowerCase().includes(t)))
+      .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  }, [entries, who, zone, day, q, nameOf]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sel = `${input} text-xs py-1.5`;
+  return (
+    <div className={`${card} overflow-hidden`}>
+      <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open} className={`w-full p-4 flex items-center gap-2 text-right ${strong}`}>
+        <b>יומן רישומים — מי ספר מה</b><span className={`text-xs ${muted}`}>({entries.filter(e => !e.deleted).length} רישומים{entries.some(e => e.deleted) ? `, ${entries.filter(e => e.deleted).length} נמחקו` : ''})</span>
+        <span className={`mr-auto text-xs ${muted}`}>{open ? 'סגור ▲' : 'פתח ▼'}</span>
+      </button>
+      {open && (<>
+        <div className={`px-4 pb-3 flex flex-wrap gap-2 items-center border-b ${dark ? 'border-slate-700' : 'border-slate-100'}`}>
+          <select value={who} onChange={e => setWho(e.target.value)} aria-label="סופר" className={sel}><option value="">כל הסופרים</option>{people.map(p => <option key={p} value={p}>{short(p)}</option>)}</select>
+          <select value={zone} onChange={e => setZone(e.target.value)} aria-label="מחסן" className={sel}><option value="">כל המחסנים</option>{zones.map(z => <option key={z.id} value={z.id}>{z.name}</option>)}</select>
+          <select value={day} onChange={e => setDay(e.target.value)} aria-label="יום" className={sel}><option value="">כל הימים</option>{days.map(d => <option key={d} value={d}>{d.split('-').reverse().join('/')}</option>)}</select>
+          <input type="search" value={q} onChange={e => setQ(e.target.value)} placeholder='מק"ט או שם' aria-label="חיפוש ביומן" className={`${input} text-xs w-40`} />
+          <span className={`text-xs mr-auto ${muted}`}>{list.length.toLocaleString()} רישומים</span>
+        </div>
+        <div className="overflow-x-auto max-h-[520px]">
+          <table className={`w-full text-sm text-right ${dark ? 'text-slate-300' : 'text-slate-600'}`}>
+            <thead className={`text-[11px] font-semibold sticky top-0 ${dark ? 'bg-slate-900 text-slate-400' : 'bg-slate-100 text-slate-500'}`}>
+              <tr><th className="px-3 py-2">מתי</th><th className="px-3 py-2">סופר</th><th className="px-3 py-2">פריט</th><th className="px-3 py-2">מחסן</th><th className="px-3 py-2">כמות</th><th className="px-3 py-2">ספירה</th><th className="px-3 py-2">הערה</th></tr>
+            </thead>
+            <tbody>
+              {list.slice(0, limit).map(e => (
+                <tr key={e.id || e.cid} className={`border-t ${dark ? 'border-slate-700' : 'border-slate-100'} ${e.deleted ? 'opacity-50 line-through' : ''}`}>
+                  <td className="px-3 py-1.5 text-xs whitespace-nowrap">{time(e.at)}</td>
+                  <td className="px-3 py-1.5 text-xs">{short(e.by)}</td>
+                  <td className="px-3 py-1.5"><button type="button" className={`text-right hover:underline ${strong}`} onClick={() => setQ(String(e.k))} title="כל הרישומים של הפריט הזה">{nameOf[e.k] || e.k}</button><span className={`block text-[11px] no-underline ${muted}`}>{e.k}</span></td>
+                  <td className="px-3 py-1.5 text-xs">{zoneName(e.zone)}</td>
+                  <td className={`px-3 py-1.5 font-bold tabular-nums ${strong}`}>{`\u200E${Number(e.qty).toLocaleString('he-IL')}`}</td>
+                  <td className="px-3 py-1.5 text-xs">{e.round === 2 ? 'חוזרת' : 'ראשונה'}</td>
+                  <td className="px-3 py-1.5 text-xs">{e.deleted ? `נמחק${e.deleted_by ? ` ע"י ${short(e.deleted_by)}` : ''}` : (e.note || '')}{String(e.id || '').startsWith('local-') ? ' · ממתין לשליחה' : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {list.length > limit && <div className="p-3 text-center"><button type="button" className={btn} onClick={() => setLimit(l => l + 500)}>הצג עוד ({(list.length - limit).toLocaleString()})</button></div>}
+      </>)}
+    </div>
+  );
+};
+
 const NewSession = ({ card, strong, muted, input, primary, btn, setErr, loadSessions, setSid, idbGet, me }) => {
   const [name, setName] = useState(`ספירה שנתית ${new Date().getFullYear()}`);
   const [blind, setBlind] = useState(true);
@@ -558,7 +620,16 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
     const aoa = [['מק"ט', 'תיאור', 'לפי המערכת', 'נספר', 'הפרש', 'שווי הפרש ₪', 'עלות ליחידה ₪', 'ספירה', 'מאושר', 'סופרים', 'סימונים']];
     rows.forEach(r => aoa.push([r.k, r.n, r.book, r.counted, r.diff, r.value, r.cost, r.round === 2 ? 'חוזרת' : r.round ? 'ראשונה' : '', r.approved ? 'כן' : '', (r.by || []).join(', '), (r.flags || []).join(',')]));
     const wb = XLSX.utils.book_new(); const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!views'] = [{ RTL: true }];
-    XLSX.utils.book_append_sheet(wb, ws, 'ספירה'); XLSX.writeFile(wb, `${session.name}.xlsx`);
+    XLSX.utils.book_append_sheet(wb, ws, 'ספירה');
+    // every entry: who counted what, where and when (deleted ones marked)
+    const nameOf = Object.fromEntries(rows.map(r => [r.k, r.n])), zn = (id) => zones.find(z => z.id === id)?.name || id || '';
+    const log = [['מתי', 'סופר', 'מק"ט', 'תיאור', 'מחסן', 'כמות', 'ספירה', 'הערה', 'נמחק']];
+    [...entries].sort((a, b) => String(b.at).localeCompare(String(a.at))).forEach(e => log.push([
+      (() => { try { return new Date(e.at).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem' }); } catch { return e.at; } })(),
+      e.by || '', e.k, nameOf[e.k] || '', zn(e.zone), Number(e.qty), e.round === 2 ? 'חוזרת' : 'ראשונה', e.note || '', e.deleted ? `כן${e.deleted_by ? ` (${e.deleted_by})` : ''}` : '']));
+    const wl = XLSX.utils.aoa_to_sheet(log); wl['!views'] = [{ RTL: true }];
+    XLSX.utils.book_append_sheet(wb, wl, 'רישומים');
+    XLSX.writeFile(wb, `${session.name}.xlsx`);
   };
   const gadishZone = zones.find(z => z.id === 'gadish');
   const pushGadish = () => {
@@ -620,6 +691,8 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
         </form>
         {Object.keys(byWho).length > 0 && <p className={`text-xs ${muted}`}>לפי סופר: {Object.entries(byWho).sort((a, b) => b[1] - a[1]).map(([w, n]) => `${w.split('@')[0]} ${n}`).join(' · ')}</p>}
       </div>
+
+      <EntryLog {...{ entries, rows, zones, dark, card, muted, strong, input, btn }} />
 
       <div className={`${card} overflow-hidden`}>
         <div className={`p-4 flex flex-wrap gap-2 items-center border-b ${dark ? 'border-slate-700' : 'border-slate-100'}`}>
