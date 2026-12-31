@@ -238,3 +238,22 @@ export const priorityCountFile = ({ lines = [], doc = {}, items = [], orig = nul
   lines.forEach(l => { if (!seen.has(Number(l.i)) && orig) issues.push({ line: l.i, k: l.k, kind: 'missing', msg: 'שורה שבאתר ולא בקובץ' }); });
   return { aoa, headRow: head.row, issues, filled, kept, unitKept };
 };
+
+// ─── Units: how the counter is asked, so a meter / kg item isn't counted as pieces ───
+export const unitInfo = (u) => {
+  const s = String(u || '').trim().replace(/[׳״"]/g, "'");
+  if (!s || /^יח+'?$/.test(s) || s === "יח'") return { kind: 'unit', label: "יח'", ask: 'כמה יחידות?', short: '' };
+  if (/מטר/.test(s) || s === "מ'") return { kind: 'meter', label: 'מטר', ask: 'כמה מטר?', short: 'מטר', hint: 'הפריט נספר במטרים — רשמו את האורך הכולל, לא מספר מוטות. אפשר עם נקודה (12.5), ואפשר לחבר חתיכות: 6+6+3.5' };
+  if (/ק'?ג|קילו/.test(s)) return { kind: 'kg', label: 'ק"ג', ask: 'כמה ק"ג?', short: 'ק"ג', hint: 'הפריט נספר במשקל — שקלו ורשמו בק"ג. אפשר עם נקודה (2.75), ואפשר לחבר: 10+4.5' };
+  if (/טון/.test(s)) return { kind: 'ton', label: 'טון', ask: 'כמה טון?', short: 'טון', hint: 'הפריט נספר בטונות — רשמו משקל בטון (אפשר עם נקודה)' };
+  if (/זוג/.test(s)) return { kind: 'pair', label: 'זוגות', ask: 'כמה זוגות?', short: 'זוג', hint: 'הפריט נספר בזוגות — זוג אחד = 1' };
+  return { kind: 'other', label: s, ask: `כמה ${s}?`, short: s, hint: `הפריט נספר ב-${s} — שימו לב ליחידה` };
+};
+// "6+6+3.5" → 15.5 ; "12,5" → 12.5 ; anything else that isn't a number → null
+export const parseQty = (v) => {
+  const s = String(v ?? '').trim().replace(/,/g, '.').replace(/\s+/g, '');
+  if (!s) return null;
+  if (!/^\d*\.?\d+(\+\d*\.?\d+)*\+?$/.test(s)) return null;
+  const sum = s.split('+').filter(Boolean).reduce((a, x) => a + Number(x), 0);
+  return Number.isFinite(sum) ? Math.round(sum * 1000) / 1000 : null;
+};

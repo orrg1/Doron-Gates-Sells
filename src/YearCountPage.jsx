@@ -4,7 +4,7 @@ const loadXLSX = () => import('xlsx');
 import { ClipboardCheck, Search, ScanLine, Plus, Trash2, RotateCcw, Check, Users, Lock, Unlock, Eye, EyeOff, Upload, Download, Copy,
   BookOpen, AlertTriangle, X, MapPin, Play, Flag, RefreshCw, ListChecks, Loader2 } from 'lucide-react';
 import { supabase } from './cloud.js';
-import { countRows, needsRecount, rowsFromText, detectColumns, docLinesFrom, pasteColumn, verifyAgainst, itemMatcher, movementsSince, num, priorityCountFile } from './core/yearCount.js';
+import { countRows, needsRecount, rowsFromText, detectColumns, docLinesFrom, pasteColumn, verifyAgainst, itemMatcher, movementsSince, num, priorityCountFile, unitInfo, parseQty } from './core/yearCount.js';
 import { SECOND_WH } from './core/warehouse.js';
 
 // ─── Year-end stock count ───
@@ -271,6 +271,7 @@ const EntryLog = ({ entries, rows, zones, dark, card, muted, strong, input, btn 
   const [q, setQ] = useState('');
   const [limit, setLimit] = useState(200);
   const nameOf = useMemo(() => Object.fromEntries(rows.map(r => [r.k, r.n])), [rows]);
+  const unitOf = useMemo(() => Object.fromEntries(rows.map(r => [r.k, unitInfo(r.unit).short])), [rows]);
   const zoneName = (id) => zones.find(z => z.id === id)?.name || id || '—';
   const short = (e) => String(e || '').split('@')[0];
   const dayOf = (iso) => { try { return new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' }); } catch { return String(iso).slice(0, 10); } };
@@ -310,7 +311,7 @@ const EntryLog = ({ entries, rows, zones, dark, card, muted, strong, input, btn 
                   <td className="px-3 py-1.5 text-xs">{short(e.by)}</td>
                   <td className="px-3 py-1.5"><button type="button" className={`text-right hover:underline ${strong}`} onClick={() => setQ(String(e.k))} title="כל הרישומים של הפריט הזה">{nameOf[e.k] || e.k}</button><span className={`block text-[11px] no-underline ${muted}`}>{e.k}</span></td>
                   <td className="px-3 py-1.5 text-xs">{zoneName(e.zone)}</td>
-                  <td className={`px-3 py-1.5 font-bold tabular-nums ${strong}`}>{`\u200E${Number(e.qty).toLocaleString('he-IL')}`}</td>
+                  <td className={`px-3 py-1.5 font-bold tabular-nums ${strong}`}>{`\u200E${Number(e.qty).toLocaleString('he-IL')}`}{unitOf[e.k] ? <span className="mr-1 text-[11px] text-amber-600">{unitOf[e.k]}</span> : null}</td>
                   <td className="px-3 py-1.5 text-xs">{e.round === 2 ? 'חוזרת' : 'ראשונה'}</td>
                   <td className="px-3 py-1.5 text-xs">{e.deleted ? `נמחק${e.deleted_by ? ` ע"י ${short(e.deleted_by)}` : ''}` : (e.note || '')}{String(e.id || '').startsWith('local-') ? ' · ממתין לשליחה' : ''}</td>
                 </tr>
@@ -447,8 +448,8 @@ const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, ses
           <ul className={`divide-y rounded-xl border ${dark ? 'divide-slate-700 border-slate-700' : 'divide-slate-100 border-slate-200'}`}>
             {found.map(r => (
               <li key={r.k}><button type="button" onClick={() => setPick(r)} className={`w-full text-right px-3 py-3 ${dark ? 'hover:bg-slate-700' : 'hover:bg-slate-50'}`}>
-                <p className={`font-semibold ${strong}`}>{r.n || r.k}</p>
-                <p className={`text-xs ${muted}`}>{r.k}{r.unit ? ` · ${r.unit}` : ''}{r.counted != null ? ` · נספרו ${fmt(r.counted)}` : ' · עוד לא נספר'}{r.recount && !r.approved ? ' · לספירה חוזרת' : ''}</p>
+                <p className={`font-semibold ${strong}`}>{r.n || r.k}{unitInfo(r.unit).kind !== 'unit' && <span className="mr-2 text-[11px] font-bold rounded px-1.5 py-0.5 bg-amber-100 text-amber-800">{unitInfo(r.unit).label}</span>}</p>
+                <p className={`text-xs ${muted}`}>{r.k}{r.counted != null ? ` · נספרו ${fmt(r.counted)}` : ' · עוד לא נספר'}{r.recount && !r.approved ? ' · לספירה חוזרת' : ''}</p>
               </button></li>
             ))}
           </ul>
@@ -482,7 +483,7 @@ const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, ses
               const r = rows.find(x => x.k === e.k);
               return (
                 <li key={e.id} className="py-2 flex items-center gap-2 text-sm">
-                  <span className="flex-1 min-w-0"><b className={strong}>{fmt(e.qty)}</b> · {r?.n || e.k} <span className={`text-xs ${muted}`}>{e.k} · {zoneName(e.zone)} · {when(e.at)}{e.round === 2 ? ' · חוזרת' : ''}{e.note ? ` · ${e.note}` : ''}{e.pending ? <b className="text-amber-600"> · ממתין לשליחה</b> : null}</span></span>
+                  <span className="flex-1 min-w-0"><b className={strong}>{fmt(e.qty)}{unitInfo(r?.unit).short ? ` ${unitInfo(r?.unit).short}` : ''}</b> · {r?.n || e.k} <span className={`text-xs ${muted}`}>{e.k} · {zoneName(e.zone)} · {when(e.at)}{e.round === 2 ? ' · חוזרת' : ''}{e.note ? ` · ${e.note}` : ''}{e.pending ? <b className="text-amber-600"> · ממתין לשליחה</b> : null}</span></span>
                   {counting && <button type="button" aria-label="מחיקת הספירה" title="מחיקה (נשמר בהיסטוריה)" onClick={async () => { if (!window.confirm?.('למחוק את הספירה הזו?')) return; if (e.pending) { const left = readQueue().filter(x => x.cid !== e.cid); writeQueue(left); putEntry({ ...e, deleted: true }); return; } const { error } = await supabase.from('count_entries').update({ deleted: true }).eq('id', e.id); if (error) setErr(error.message); else putEntry({ ...e, deleted: true }); }} className={`p-2 rounded-lg ${muted} hover:text-red-600`}><Trash2 className="w-4 h-4" /></button>}
                 </li>
               );
@@ -504,8 +505,10 @@ const EntryForm = ({ item, zone, zoneName, dark, muted, strong, btn, primary, in
   useEffect(() => { ref.current?.focus(); }, []);
   const round = item.recount && !item.approved ? 2 : 1;
   const here = entries.filter(e => e.k === item.k && !e.deleted && (e.round || 1) === round);
-  const total = (Number(qty) || 0) + (Number(packs) || 0) * (Number(item.pack) || 0);
-  const ok = counting && (qty !== '' || packs !== '') && total >= 0 && zone;
+  const ui = unitInfo(item.unit);
+  const qn = qty === '' ? 0 : parseQty(qty); // "6+6+3.5" is added up
+  const total = (qn ?? NaN) + (Number(packs) || 0) * (Number(item.pack) || 0);
+  const ok = counting && (qty !== '' || packs !== '') && Number.isFinite(total) && total >= 0 && zone;
   const save = async (ev) => {
     ev.preventDefault(); if (!ok || busy) return;
     // saved on the phone first, then sent (works without reception)
@@ -516,14 +519,22 @@ const EntryForm = ({ item, zone, zoneName, dark, muted, strong, btn, primary, in
     <form onSubmit={save} className={`p-4 rounded-xl border space-y-3 ${dark ? 'border-emerald-700 bg-slate-900/60' : 'border-emerald-200 bg-emerald-50/50'}`}>
       <div>
         <p className={`font-bold text-base ${strong}`}>{item.n || item.k}</p>
-        <p className={`text-xs ${muted}`}>{item.k}{item.unit ? ` · יחידה: ${item.unit}` : ''}{item.barcode ? ` · ברקוד ${item.barcode}` : ''}</p>
+        <p className={`text-xs ${muted}`}>{item.k}{item.barcode ? ` · ברקוד ${item.barcode}` : ''}</p>
+        {ui.kind !== 'unit' && <p className="mt-2 rounded-lg px-3 py-2 text-sm font-semibold bg-amber-100 text-amber-900 border border-amber-300">⚠ {ui.hint}</p>}
         {!blindForMe && item.book != null && <p className={`text-xs mt-1 ${muted}`}>לפי המערכת: {fmt(item.book)}</p>}
         {round === 2 && <p className="text-xs mt-1 font-bold text-amber-600">ספירה חוזרת — סופרים מחדש את כל הכמות</p>}
         {here.length > 0 && <p className={`text-xs mt-1 ${muted}`}>כבר נרשם{round === 2 ? ' בספירה החוזרת' : ''}: {here.map(e => `${fmt(e.qty)} ב${zoneName(e.zone)} (${(e.by || '').split('@')[0]})`).join(' · ')} — מה שתרשמו עכשיו <b>יתווסף</b>.</p>}
       </div>
       <div className="flex flex-wrap gap-3 items-end">
-        <label className="text-sm font-semibold">כמה יחידות{item.unit ? ` (${item.unit})` : ''}?
-          <input ref={ref} type="number" inputMode="decimal" min="0" step="any" value={qty} onChange={e => setQty(e.target.value)} className={`${input} block w-36 mt-1 text-xl py-3`} />
+        <label className="text-sm font-semibold">{ui.ask}
+          <span className="flex items-center gap-2 mt-1">
+            <input ref={ref} type="text" inputMode="decimal" autoComplete="off" value={qty} onChange={e => setQty(e.target.value)} aria-invalid={qty !== '' && qn == null}
+              className={`${input} block w-36 text-xl py-3 ${qty !== '' && qn == null ? 'border-red-500' : ''}`} />
+            <span className={`text-lg font-bold ${ui.kind !== 'unit' ? 'text-amber-600' : muted}`}>{ui.label}</span>
+            {(ui.kind === 'meter' || ui.kind === 'kg') && <button type="button" onClick={() => { setQty(v => v && !v.endsWith('+') ? `${v}+` : v); ref.current?.focus(); }} className={`${btn} px-3`} aria-label="חתיכה נוספת (פלוס)">+</button>}
+          </span>
+          {qty !== '' && qn == null && <span className="block text-xs text-red-600 mt-1">רק מספר (אפשר עם נקודה, ואפשר לחבר עם +)</span>}
+          {qn != null && /\+/.test(qty) && <span className={`block text-xs mt-1 ${muted}`}>= {fmt(qn)} {ui.label}</span>}
         </label>
         {Number(item.pack) > 1 && (
           <label className="text-sm font-semibold">+ אריזות סגורות של {fmt(item.pack)}
@@ -723,6 +734,7 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
                       <input type="number" step="any" defaultValue={r.counted ?? ''} key={`${r.k}-${r.counted}`} aria-label={`כמות סופית ל-${r.k}`} title="אפשר לתקן ידנית — התיקון גובר על הספירות"
                         className={`${input} w-24 py-1 text-xs ${r.override ? 'border-amber-500' : ''}`}
                         onBlur={e => { const v = e.target.value === '' ? null : num(e.target.value); if (v !== (r.override ? r.counted : null)) updItems([r.k], { final_qty: v }); }} />
+                      {unitInfo(r.unit).short && <span className="mr-1 text-[11px] font-semibold text-amber-600">{unitInfo(r.unit).short}</span>}
                     </td>
                     <td className={`px-3 py-2 tabular-nums font-semibold ${r.diff > 0 ? 'text-emerald-600' : r.diff < 0 ? 'text-red-600' : ''}`}>{r.diff ? (r.diff > 0 ? '+' : '') + fmt(r.diff) : r.counted != null ? '0' : ''}</td>
                     <td className="px-3 py-2 tabular-nums text-xs">{r.value != null && r.diff ? ils(r.value) : ''}</td>

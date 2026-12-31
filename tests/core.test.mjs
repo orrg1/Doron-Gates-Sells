@@ -100,3 +100,11 @@ test('Priority count file: same layout, quantity by line number, wrong order ref
   const r2 = priorityCountFile({ lines, orig });
   assert.equal(r2.aoa[3][2], 7); assert.equal(r2.issues.length, 1); assert.equal(r2.issues[0].kind, 'order');
 });
+
+test('count units: asked by unit; pieces added up', async () => {
+  const { unitInfo, parseQty } = await import('../src/core/yearCount.js');
+  assert.equal(unitInfo("יח'").kind, 'unit'); assert.equal(unitInfo('יחח').kind, 'unit'); assert.equal(unitInfo('').kind, 'unit');
+  assert.equal(unitInfo('מטר').ask, 'כמה מטר?'); assert.equal(unitInfo("ק'ג").kind, 'kg'); assert.equal(unitInfo('טון').kind, 'ton'); assert.equal(unitInfo('זוג').kind, 'pair');
+  assert.equal(parseQty('6+6+3.5'), 15.5); assert.equal(parseQty('12,5'), 12.5); assert.equal(parseQty('7'), 7); assert.equal(parseQty('0'), 0);
+  assert.equal(parseQty('abc'), null); assert.equal(parseQty('-3'), null); assert.equal(parseQty(''), null);
+});
