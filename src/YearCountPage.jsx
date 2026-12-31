@@ -835,6 +835,9 @@ const PriorityLink = ({ dark, card, muted, strong, btn, primary, input, me, sess
     const byK = {}; lines.filter(l => l.book != null).forEach(l => { byK[l.k] = (byK[l.k] || 0) + Number(l.book); });
     const ups = Object.entries(byK).map(([k, b]) => ({ session_id: session.id, k, book: b }));
     for (let i = 0; i < ups.length; i += 500) { const r = await supabase.from('count_book').upsert(ups.slice(i, i + 500), { onConflict: 'session_id,k' }); if (r.error) throw r.error; }
+    // items already in the list with no unit get the document's unit (so a meter / kg item is asked by its unit)
+    { const noUnit = lines.filter(l => l.unit && items.some(i => i.k === l.k && !String(i.unit || '').trim()));
+      for (const l of noUnit) await supabase.from('count_items').update({ unit: l.unit }).eq('session_id', session.id).eq('k', l.k); }
     { const { data: nc } = await supabase.from('count_book').select('k,book').eq('session_id', session.id).is('cost', null).limit(20000);
       await fillMissingCosts(session.id, nc || [], idbGet).catch(e => console.warn('count costs', e)); }
     const { error } = await supabase.from('count_sessions').update({ doc: { ...meta, at: new Date().toISOString(), by: me, lines: lines.map(({ i, k, n, book, kline }) => ({ i, k, n, book, kline: kline ?? null })) } }).eq('id', session.id);
