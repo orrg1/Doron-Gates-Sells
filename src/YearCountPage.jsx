@@ -397,7 +397,12 @@ const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, ses
   const counting = session.status === 'counting';
   const blindForMe = session.blind && !full;
   const recounts = rows.filter(r => r.recount && !r.approved);
-  const found = useMemo(() => { if (!q.trim()) return []; const m = itemMatcher(q); return rows.filter(m).slice(0, 40); }, [q, rows]);
+  // items inactive in Priority aren't in its count form — counters see them only when typing the exact SKU
+  const found = useMemo(() => {
+    const t = q.trim(); if (!t) return [];
+    const m = itemMatcher(q), exact = t.toLowerCase();
+    return rows.filter(r => m(r) && (!(r.flags || []).includes('inactive') || String(r.k).toLowerCase() === exact)).slice(0, 40);
+  }, [q, rows]);
   const mine = useMemo(() => entries.filter(e => e.by === me && !e.deleted).sort((a, b) => b.at.localeCompare(a.at)), [entries, me]);
   const zoneName = (id) => zones.find(z => z.id === id)?.name || id || '—';
   const onCode = useCallback((code) => {
@@ -448,7 +453,7 @@ const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, ses
           <ul className={`divide-y rounded-xl border ${dark ? 'divide-slate-700 border-slate-700' : 'divide-slate-100 border-slate-200'}`}>
             {found.map(r => (
               <li key={r.k}><button type="button" onClick={() => setPick(r)} className={`w-full text-right px-3 py-3 ${dark ? 'hover:bg-slate-700' : 'hover:bg-slate-50'}`}>
-                <p className={`font-semibold ${strong}`}>{r.n || r.k}{unitInfo(r.unit).kind !== 'unit' && <span className="mr-2 text-[11px] font-bold rounded px-1.5 py-0.5 bg-amber-100 text-amber-800">{unitInfo(r.unit).label}</span>}</p>
+                <p className={`font-semibold ${strong}`}>{r.n || r.k}{(r.flags || []).includes('inactive') && <span className="mr-2 text-[11px] font-semibold rounded px-1.5 py-0.5 bg-slate-200 text-slate-600">לא פעיל בפריוריטי</span>}{unitInfo(r.unit).kind !== 'unit' && <span className="mr-2 text-[11px] font-bold rounded px-1.5 py-0.5 bg-amber-100 text-amber-800">{unitInfo(r.unit).label}</span>}</p>
                 <p className={`text-xs ${muted}`}>{r.k}{r.counted != null ? ` · נספרו ${fmt(r.counted)}` : ' · עוד לא נספר'}{r.recount && !r.approved ? ' · לספירה חוזרת' : ''}</p>
               </button></li>
             ))}
@@ -614,6 +619,7 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
     let list = rows;
     if (filter === 'diff') list = list.filter(r => r.diff);
     else if (filter === 'neg') list = list.filter(isNeg);
+    else if (filter === 'inactive') list = list.filter(r => (r.flags || []).includes('inactive'));
     else if (filter === 'uncounted') list = list.filter(r => r.counted == null);
     else if (filter === 'counted') list = list.filter(r => r.counted != null);
     else if (filter === 'gadishCounted') list = list.filter(r => r.byZone?.gadish != null);
@@ -640,6 +646,13 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
       e.by || '', e.k, nameOf[e.k] || '', zn(e.zone), Number(e.qty), e.round === 2 ? 'חוזרת' : 'ראשונה', e.note || '', e.deleted ? `כן${e.deleted_by ? ` (${e.deleted_by})` : ''}` : '']));
     const wl = XLSX.utils.aoa_to_sheet(log); wl['!views'] = [{ RTL: true }];
     XLSX.utils.book_append_sheet(wb, wl, 'רישומים');
+    // items inactive in Priority but with stock there: not in Priority's count form — to decide in Priority
+    const inact = rows.filter(r => (r.flags || []).includes('inactive'));
+    if (inact.length) {
+      const wi = XLSX.utils.aoa_to_sheet([['מק"ט', 'תיאור', 'מלאי לפי פריוריטי', 'עלות ליח׳', 'שווי', 'נספר'],
+        ...inact.map(r => [r.k, r.n || '', r.book ?? '', r.cost ?? '', r.book != null && r.cost != null ? Math.round(r.book * r.cost) : '', r.counted ?? ''])]);
+      wi['!views'] = [{ RTL: true }]; XLSX.utils.book_append_sheet(wb, wi, 'לא פעילים עם מלאי');
+    }
     XLSX.writeFile(wb, `${session.name}.xlsx`);
   };
   const gadishZone = zones.find(z => z.id === 'gadish');
@@ -659,8 +672,9 @@ const Manage = ({ dark, card, muted, strong, btn, primary, input, me, session, r
     closed: <button type="button" className={btn} onClick={() => upd({ status: 'review', closed_at: null })}><Unlock className="w-4 h-4" />פתח מחדש</button>,
   };
   const gadishCounted = rows.filter(r => r.byZone?.gadish != null).length;
+  const inactiveN = rows.filter(r => (r.flags || []).includes('inactive')).length;
   const F = [['counted', `נספרו (${counted.length})`], ...(gadishZone && gadishCounted ? [['gadishCounted', `נספרו ב${SECOND_WH} (${gadishCounted})`]] : []), ['diff', `עם הפרש (${withDiff.length})`], ['suggest', `מומלץ לספור שוב (${suggest.length})`], ['recount', `בספירה חוזרת (${rows.filter(r => r.recount && !r.approved).length})`],
-    ['neg', `היו במינוס (${negAll})`], ['uncounted', `לא נספרו (${rows.length - counted.length})`], ['added', `נוספו בספירה (${rows.filter(r => (r.flags || []).includes('added')).length})`], ['approved', `מאושרים (${rows.filter(r => r.approved).length})`], ['all', `הכל (${rows.length})`]];
+    ['neg', `היו במינוס (${negAll})`], ['uncounted', `לא נספרו (${rows.length - counted.length})`], ['added', `נוספו בספירה (${rows.filter(r => (r.flags || []).includes('added')).length})`], ['approved', `מאושרים (${rows.filter(r => r.approved).length})`], ['all', `הכל (${rows.length})`], ...(inactiveN ? [['inactive', `לא פעילים עם מלאי (${inactiveN})`]] : [])];
   return (
     <div className="space-y-4">
       <div className={`${card} p-4 flex flex-wrap gap-3 items-center`}>
