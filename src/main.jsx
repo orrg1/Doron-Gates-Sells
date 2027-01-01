@@ -3,10 +3,11 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import AuthGate from './AuthGate.jsx'
 import UpdateBanner from './UpdateBanner.jsx'
+import ErrorGuard from './ErrorGuard.jsx'
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    <AuthGate />
+    <ErrorGuard><AuthGate /></ErrorGuard>
     <UpdateBanner />
   </StrictMode>,
 )
