@@ -6,6 +6,7 @@ import { installResizableColumns } from './resizableColumns.js';
 import { installMobileTables } from './mobileTables.js';
 import { installTapTips } from './tapTips.js';
 const CatalogPage = React.lazy(() => import('./CatalogPage.jsx'));
+const DataHygienePage = React.lazy(() => import('./DataHygienePage.jsx'));
 import ClothingPage from './ClothingPage.jsx';
 import GadishPage from './GadishPage.jsx';
 import SyncCenter, { usePrioritySync, SyncBanner } from './SyncCenter.jsx';
@@ -2678,7 +2679,7 @@ const SubstitutePanel = ({ p, subs, setSub, productsAll, stockMap, isDarkMode, o
 };
 
 // short labels for the phone bottom bar
-const NAV_SHORT = { overview:'סקירה', sales:'מכירות', customers:'לקוחות', products:'מוצרים', procurement:'רכש', warehouses:'מחסנים', stockcount:'ספירה', yearcount:'ספירה שנתית', summary:'רווח והפסד', clothing:'ביגוד' };
+const NAV_SHORT = { hygiene:'ניקיון', overview:'סקירה', sales:'מכירות', customers:'לקוחות', products:'מוצרים', procurement:'רכש', warehouses:'מחסנים', stockcount:'ספירה', yearcount:'ספירה שנתית', summary:'רווח והפסד', clothing:'ביגוד' };
 const NavPinsEditor = ({ items, pins, onSave, onReset, onClose, isDarkMode }) => {
   const [sel, setSel] = useState(pins);
   const MAX = 5;
@@ -3628,16 +3629,6 @@ const ProcurementPage = ({ onCatalog = null, onOpenCustomer = null, customerCard
     if (hits.length === 1 || exact.length === 1) setDrawerKey((exact[0] || hits[0]).key);
     setJumpPending(null);
   }, [jumpPending, productsAll]);
-  // the "מוצרים" page: one light row per item the site knows (incl. never sold / inactive), searchable by barcode and supplier codes
-  useEffect(() => {
-    if (!onCatalog) return;
-    const supCodes = {};
-    Object.values(supInfo.supPart || {}).forEach(m => Object.entries(m || {}).forEach(([k, c]) => { if (c) (supCodes[k] ||= []).push(c); }));
-    onCatalog(productsAll.map(p => ({ key: p.key, sku: p.sku || '', name: p.name || '', family: p.family || itemsExtra?.[p.sku]?.fam || '',
-      stock: p.currentStock ?? null, incoming: p.incomingQty || 0, avg: p.avgMonthly || 0, lastSale: p.lastSalePriority || '',
-      supplier: p.supplier || '', cost: p.unitCost || 0, inactive: !!p.inactive, noSales: !!p.noSales, isNew: !!p.isNew,
-      barcode: itemsExtra?.[p.sku]?.barcode || '', supCodes: (supCodes[p.sku] || []).join(' ') })));
-  }, [productsAll, onCatalog, itemsExtra, supInfo]);
   // A SKU clicked anywhere on the site (App → cardRequest): open its card, even while this page is hidden
   const [cardPending, setCardPending] = useState(null);
   const [cardMissing, setCardMissing] = useState(null);
@@ -6302,6 +6293,18 @@ const renderProductRow = (p) => {
   // price lists to update (cost went up, selling price did not follow) — "רווחיות ומחירונים"
   const priceCheckRows = useMemo(() => priceListCheck(purchasePriceHistory(purchaseLines.filter(l => !inactiveSet.has(l.k))), salesLines, { names: nameMap, exclude: inactiveSet }), [purchaseLines, salesLines, nameMap, inactiveSet]);
   const [marginFilter, setMarginFilter] = useState('all');
+  // the "מוצרים" page: one light row per item the site knows (incl. never sold / inactive), searchable by barcode and supplier codes
+  useEffect(() => {
+    if (!onCatalog) return;
+    const supCodes = {};
+    const belowSet = new Set(), belowMin = {};
+    priceCheckRows.forEach(r => { if (r.belowCost) { belowSet.add(r.k); belowMin[r.k] = { price: r.priceNow, cost: r.costNow, q12: r.q12 }; } });
+    Object.values(supInfo.supPart || {}).forEach(m => Object.entries(m || {}).forEach(([k, c]) => { if (c) (supCodes[k] ||= []).push(c); }));
+    onCatalog(productsAll.map(p => ({ key: p.key, sku: p.sku || '', name: p.name || '', family: p.family || itemsExtra?.[p.sku]?.fam || '',
+      stock: p.currentStock ?? null, incoming: p.incomingQty || 0, avg: p.avgMonthly || 0, lastSale: p.lastSalePriority || '',
+      supplier: p.supplier || '', cost: p.unitCost || 0, unit: itemsExtra?.[p.sku]?.unit || '', belowCost: !!belowSet.has(p.sku), below: belowMin[p.sku] || null, inactive: !!p.inactive, noSales: !!p.noSales, isNew: !!p.isNew,
+      barcode: itemsExtra?.[p.sku]?.barcode || '', supCodes: (supCodes[p.sku] || []).join(' ') })));
+  }, [productsAll, onCatalog, itemsExtra, supInfo, priceCheckRows]);
   const renderMargin = () => {
     const muted = isDarkMode?'text-slate-400':'text-slate-500', strong = isDarkMode?'text-slate-100':'text-slate-800';
     const box = `rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200'}`;
@@ -8888,7 +8891,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
 
   const [activeTab, setActiveTabRaw] = useState(() => (full ? 'overview' : (allowedTabs[0] || 'none')));
   const setActiveTab = useCallback((t) => setActiveTabRaw(prev => { const v = typeof t === 'function' ? t(prev) : t; return (full || allowedTabs.includes(v)) ? v : prev; }), [full]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (activeTab === 'procurement' || activeTab === 'products') setProcMounted(true); }, [activeTab]);
+  useEffect(() => { if (activeTab === 'procurement' || activeTab === 'products' || activeTab === 'hygiene') setProcMounted(true); }, [activeTab]);
   // "חובות לקוחות" lives inside "לקוחות" now — old links / saved state land on that section
   useEffect(() => { if (activeTab === 'debts') { setCustSection('debts'); setActiveTabRaw('customers'); } }, [activeTab]);
   // health score per customer (0–100) — computed only when the customers area is open
@@ -9004,7 +9007,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
 
   const [availableDates, setAvailableDates] = useState([]);
   // header: the date filter / "current month not final" only where they change the screen; "data as of" = last sales date
-  const datesMatter = !['overview','products','warehouses','stockcount','yearcount','clothing'].includes(activeTab);
+  const datesMatter = !['overview','products','hygiene','warehouses','stockcount','yearcount','clothing'].includes(activeTab);
   const dataAsOf = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10); let last = '';
     for (const l of procSalesLinesRaw) if (l.d && l.d <= today && l.d > last) last = l.d;
@@ -10104,13 +10107,14 @@ const App = ({ access = { full: true, areas: [] } }) => {
     { id:'customers', label:'לקוחות', icon:User, color:'text-pink-400', group:'מכירות ולקוחות' },
     // "רכש וספקים" and "תכנון רכש" are one screen now; the old spend analytics stay reachable from "מחירי רכש".
     { id:'products', label:'מוצרים', icon:Package, color:'text-cyan-400', group:'רכש ומלאי' },
+    { id:'hygiene', label:'ניקיון נתונים', icon:Sparkles, color:'text-amber-300', group:'רכש ומלאי' },
     { id:'procurement', label:'רכש', icon:ShoppingCart, color:'text-orange-400', group:'רכש ומלאי' },
     { id:'warehouses', label:'מחסנים', icon:Warehouse, color:'text-amber-400', group:'רכש ומלאי' },
     { id:'stockcount', label:'ספירת מלאי', icon:ClipboardList, color:'text-emerald-400', group:'רכש ומלאי' },
     { id:'yearcount', label:'ספירה שנתית', icon:ClipboardCheck, color:'text-emerald-500', group:'רכש ומלאי' },
     { id:'summary', label:'רווח והפסד', icon:BarChart3, color:'text-violet-400', group:'כספים ומפעל' },
     { id:'clothing', label:'ביגוד עובדים', icon:Shirt, color:'text-teal-400', group:'כספים ומפעל' },
-  ].filter(n => full || allowedTabs.includes(n.id) || (n.id === 'products' && allowedTabs.includes('procurement')));
+  ].filter(n => full || allowedTabs.includes(n.id) || ((n.id === 'products' || n.id === 'hygiene') && allowedTabs.includes('procurement')));
 
   if (!idbReady) {
     return (
@@ -10407,6 +10411,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
             />
           )}
 
+          {activeTab==='hygiene' && <React.Suspense fallback={null}><DataHygienePage rows={catalogRows} isDarkMode={isDarkMode} onOpen={openProductCard} loading={!catalogRows.length}/></React.Suspense>}
           {activeTab==='products' && <React.Suspense fallback={null}><CatalogPage rows={catalogRows} isDarkMode={isDarkMode} onOpen={openProductCard} loading={!catalogRows.length}/></React.Suspense>}
 
           {/* Procurement Planning */}
