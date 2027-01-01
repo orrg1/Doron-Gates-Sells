@@ -1,4 +1,5 @@
 // ProcurementPage (split out of App.jsx — no behaviour change).
+import { costHints } from './core/costHints.js';
 import React, { useState, useMemo, useEffect, useRef, useCallback, useTransition } from 'react';
 import { createPortal } from 'react-dom';
 import { buildDigest, moveNoteText } from './core/digest.js';
@@ -3627,11 +3628,16 @@ const renderProductRow = (p) => {
     const belowSet = new Set(), belowMin = {};
     priceCheckRows.forEach(r => { if (r.belowCost) { belowSet.add(r.k); belowMin[r.k] = { price: r.priceNow, cost: r.costNow, q12: r.q12 }; } });
     Object.values(supInfo.supPart || {}).forEach(m => Object.entries(m || {}).forEach(([k, c]) => { if (c) (supCodes[k] ||= []).push(c); }));
-    onCatalog(productsAll.map(p => ({ key: p.key, sku: p.sku || '', name: p.name || '', family: p.family || itemsExtra?.[p.sku]?.fam || '',
+    // suggested standard cost for items with stock and no cost ("ניקיון נתונים")
+    const toILS = (c, cur) => { const v = Number(c); if (!(v > 0)) return null; if (!cur || cur === 'ILS') return v; const r = Number(exchangeRates?.[cur]); return r > 0 ? v * r : null; };
+    const costOf = (k) => toILS(costMap?.[k], currencyMap?.[k]) ?? toILS(itemsExtra?.[k]?.cost, itemsExtra?.[k]?.cur) ?? (Number(itemsExtra?.[k]?.avgCost) > 0 ? Number(itemsExtra[k].avgCost) : null);
+    const hintSkus = productsAll.filter(p => p.sku && !p.inactive && p.currentStock > 0 && !(p.unitCost > 0)).map(p => p.sku);
+    const hints = hintSkus.length ? costHints({ skus: hintSkus, costOf, purchaseLines, salesLines, bom: procBom, names: nameMap, famOf: k => itemsExtra?.[k]?.fam || '' }) : {};
+    onCatalog(productsAll.map(p => ({ costHint: hints[p.sku] || null, key: p.key, sku: p.sku || '', name: p.name || '', family: p.family || itemsExtra?.[p.sku]?.fam || '',
       stock: p.currentStock ?? null, incoming: p.incomingQty || 0, avg: p.avgMonthly || 0, lastSale: lastSold[p.sku] || p.lastSalePriority || '',
       supplier: p.supplier || '', cost: p.unitCost || 0, unit: itemsExtra?.[p.sku]?.unit || '', belowCost: !!belowSet.has(p.sku), below: belowMin[p.sku] || null, inactive: !!p.inactive, noSales: !!p.noSales, isNew: !!p.isNew,
       barcode: itemsExtra?.[p.sku]?.barcode || '', supCodes: (supCodes[p.sku] || []).join(' ') })));
-  }, [productsAll, onCatalog, itemsExtra, supInfo, priceCheckRows, salesLines]);
+  }, [productsAll, onCatalog, itemsExtra, supInfo, priceCheckRows, salesLines, purchaseLines, procBom, nameMap, costMap, currencyMap, exchangeRates]);
   const renderMargin = () => {
     const muted = isDarkMode?'text-slate-400':'text-slate-500', strong = isDarkMode?'text-slate-100':'text-slate-800';
     const box = `rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200'}`;

@@ -6,7 +6,7 @@ import { renderStatusRow } from '../src/core/digest.js';
 
 // every core module must at least load (a broken import would break the site and the server)
 test('core modules load', async () => {
-  for (const m of ['aiTools', 'customers', 'data', 'debts', 'digest', 'priorityPull', 'procModel', 'server', 'tasks', 'warehouse', 'yearCount']) {
+  for (const m of ['aiTools', 'customers', 'data', 'debts', 'digest', 'priorityPull', 'procModel', 'server', 'tasks', 'warehouse', 'yearCount', 'costHints']) {
     await import(`../src/core/${m}.js`);
   }
 });
@@ -114,4 +114,23 @@ test('stock outflow: parts taken out by a kit sale count as sold for the part', 
   const days = [{ d: '2026-10-01', s: { P: 50 } }, { d: '2026-11-01', s: { P: 30 } }];
   const u = usageFromSnapshots({ stockHistory: { days }, salesLines: [{ k: 'KIT', d: '2026-10-15', q: 5 }], bom: { KIT: [{ k: 'P', q: 4 }] } });
   assert.equal(u.P.outflow, 20); assert.equal(u.P.sold, 20);
+});
+
+test('cost hints: last buy, kit, similar name, sale-based', async () => {
+  const { costHints, nameShape } = await import('../src/core/costHints.js');
+  assert.equal(nameShape("מפתח מס' 048"), nameShape("מפתח מס' 111"));
+  const costs = { K1: 20, P1: 10, P2: 5 }; const fam = { K2: 'BFT', K1: 'BFT', K3: 'BFT' };
+  const names = { K1: "מפתח מס' 001", K2: "מפתח מס' 048", B: 'שלט', KIT: 'ערכה', P1: 'a', P2: 'b', S: 'גלגל' };
+  const now = Date.parse('2027-01-01');
+  const salesLines = [];
+  for (let i = 0; i < 6; i++) { costs['F' + i] = 60; salesLines.push({ k: 'F' + i, d: '2026-10-01', q: 1, v: 100 }); }
+  salesLines.push({ k: 'S', d: '2026-11-01', q: 2, v: 300 });
+  const h = costHints({ skus: ['B', 'KIT', 'K2', 'S', 'NONE'], costOf: k => costs[k] || null, names, famOf: k => fam[k] || '', now,
+    purchaseLines: [{ k: 'B', d: '2026-09-01', p: 3.5, q: 10, cur: 'USD', rate: 3 }, { k: 'B', d: '2026-11-01', p: 0, q: 5, cur: 'USD', rate: 3 }],
+    bom: { KIT: [{ k: 'P1', q: 2 }, { k: 'P2', q: 1 }] }, salesLines });
+  assert.equal(h.B.src, 'buy'); assert.equal(h.B.cost, 10.5);
+  assert.equal(h.KIT.src, 'kit'); assert.equal(h.KIT.cost, 25);
+  assert.equal(h.K2.src, 'similar'); assert.equal(h.K2.cost, 20);
+  assert.equal(h.S.src, 'sale'); assert.equal(h.S.cost, 90);
+  assert.equal(h.NONE, undefined);
 });
