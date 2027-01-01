@@ -2578,7 +2578,7 @@ var importSuppliersOf = (purchaseLines = []) => {
   });
   return set;
 };
-var usageFromSnapshots = ({ stockHistory, purchaseLines = [], salesLines = [] } = {}) => {
+var usageFromSnapshots = ({ stockHistory, purchaseLines = [], salesLines = [], bom = {} } = {}) => {
   const days = (stockHistory?.days || []).slice().sort((a, b) => a.d < b.d ? -1 : 1);
   if (days.length < 2) return {};
   const d0 = days[0].d, d1 = days[days.length - 1].d;
@@ -2607,6 +2607,9 @@ var usageFromSnapshots = ({ stockHistory, purchaseLines = [], salesLines = [] } 
     const i = bucketOf2(l.d);
     if (i < 0) return;
     (soldB[i] ||= {})[l.k] = (soldB[i][l.k] || 0) + (l.q || 0);
+    (bom?.[l.k] || []).forEach((c) => {
+      if (c.k && c.q > 0) soldB[i][c.k] = (soldB[i][c.k] || 0) + (l.q || 0) * c.q * (1 + (c.scrap || 0) / 100);
+    });
   });
   const unexplained = [];
   {
@@ -2871,7 +2874,7 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
     moqPriority: app.procSupInfo?.moq || {},
     usageMarks: app.procUsageMarks || {},
     substitutes: app.procSubstitutes || {},
-    usageBySku: usageFromSnapshots({ stockHistory: sets.stockHistory, purchaseLines, salesLines }),
+    usageBySku: usageFromSnapshots({ bom: app.procBom?.kits || {}, stockHistory: sets.stockHistory, purchaseLines, salesLines }),
     salesData,
     excludeCurrentMonth: app.excludeCurrentMonth !== false,
     avgWindowMonths: Number.isFinite(Number(app.procAvgWindow)) && app.procAvgWindow != null ? Number(app.procAvgWindow) : 12,

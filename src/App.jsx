@@ -3603,7 +3603,7 @@ const ProcurementPage = ({ onCatalog = null, onOpenCustomer = null, customerCard
   const supplierConcentration = useMemo(() => supplierConcentrationOf(supplierMap), [supplierMap]);
 
   // what really left the stock (incl. production use) from the nightly snapshots
-  const usageBySku = useMemo(() => usageFromSnapshots({ stockHistory, purchaseLines, salesLines }), [stockHistory, purchaseLines, salesLines]);
+
   const moqPriority = useMemo(() => supInfo.moq || {}, [supInfo]);
   // items with no sales in the period: known from names / stock / purchases / open orders — their card opens too;
   // "new" = bought in the last 6 months or on order now (those also show in the products list)
@@ -3617,6 +3617,7 @@ const ProcurementPage = ({ onCatalog = null, onOpenCustomer = null, customerCard
     new Set([...Object.keys(nameMap || {}), ...Object.keys(stockMap || {}), ...recent]).forEach(k => { if (k) out[k] = { name: nameMap?.[k] || k, isNew: recent.has(k) }; });
     return out;
   }, [nameMap, stockMap, costHistory, receiptLog, openOrders]);
+  const usageBySku = useMemo(() => usageFromSnapshots({ stockHistory, purchaseLines, salesLines, bom: procBom }), [stockHistory, purchaseLines, salesLines, procBom]);
   const productsAll = useMemo(() => computeProducts({ extraItems, bom: procBom, moqPriority, usageBySku, salesData, excludeCurrentMonth, avgWindowMonths, stockouts, skipStockoutMonths, stockMap, minStockMap, lastSupBySku, supplierMap, costMap, itemsExtra, currencyMap, exchangeRates, costHistory, purchBySku, leadFor, incomingMap, overdueByProduct, moqMap, monthsToStock, supplierConcentration, outliers, outlierDecisions, orderBlock, packOverride, usageMarks, substitutes }),
     [extraItems, procBom, moqPriority, usageBySku, usageMarks, substitutes, leadFor, stockouts, skipStockoutMonths, outliers, outlierDecisions, salesData, stockMap, costMap, costHistory, minStockMap, supplierMap, moqMap, currencyMap, leadTimeMap, leadStats, leadAddTransit, monthsToStock, leadTime, incomingMap, overdueByProduct, avgWindowMonths, excludeCurrentMonth, supplierConcentration, exchangeRates, lastSupBySku, purchBySku, itemsExtra, orderBlock, packOverride]);
   // the working list: active items that sold, plus new items not sold yet (older unsold stock lives under 'תקוע')
@@ -5034,8 +5035,8 @@ const renderProductRow = (p) => {
               if (!on && !(u && gap > 0.5)) return null;
               return (
                 <div className={`rounded-xl px-3 py-2.5 text-sm space-y-1.5 ${card}`}>
-                  {u && <p className={muted}>ב-{u.days} הימים האחרונים יצאו מהמלאי <b className={strong}>{u.outflow.toLocaleString()}</b>, נמכרו בחשבוניות <b className={strong}>{u.sold.toLocaleString()}</b>{gap > 0.5 ? <> — הפרש <b className={strong}>{gap.toLocaleString()}</b></> : null}
-                    <span className="block text-xs">הפרש יכול לבוא מתעודות משלוח שעוד לא חויבו, רכיבי קיט, תיקוני מלאי או ייצור.{u.skipped?.length ? ` ימים של תיקון מלאי גורף (${u.skipped.map(d=>isoToDisplay(d)).join(', ')}) לא נספרו.` : ''}</span></p>}
+                  {u && <p className={muted}>ב-{u.days} הימים האחרונים יצאו מהמלאי <b className={strong}>{u.outflow.toLocaleString()}</b>, נמכרו בחשבוניות (כולל בתוך ערכות) <b className={strong}>{u.sold.toLocaleString()}</b>{gap > 0.5 ? <> — הפרש <b className={strong}>{gap.toLocaleString()}</b></> : null}
+                    <span className="block text-xs">הפרש יכול לבוא מתעודות משלוח שעוד לא חויבו, תיקוני מלאי או ייצור.{u.skipped?.length ? ` ימים של תיקון מלאי גורף (${u.skipped.map(d=>isoToDisplay(d)).join(', ')}) לא נספרו.` : ''}</span></p>}
                   <label className={`flex items-center gap-2 text-xs font-semibold cursor-pointer ${strong}`}>
                     <input type="checkbox" checked={on} onChange={e=>setUsageMark(p.sku, e.target.checked)}/>
                     נכנס לייצור — לתכנן את ההזמנה לפי מה שיוצא מהמלאי{u ? ` (~${u.perMonth} בחודש)` : ''} ולא רק לפי המכירות

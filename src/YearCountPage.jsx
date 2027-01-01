@@ -403,6 +403,19 @@ const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, ses
     const m = itemMatcher(q), exact = t.toLowerCase();
     return rows.filter(r => m(r) && (!(r.flags || []).includes('inactive') || String(r.k).toLowerCase() === exact)).slice(0, 40);
   }, [q, rows]);
+  // items the site knows but that aren't in this count's list (opened after the count started) — tap adds them
+  const siteNames = useMemo(() => readJson('procurementNames', {}), []);
+  const siteFound = useMemo(() => {
+    const t = q.trim(); if (!t || t.length < 2 || !counting) return [];
+    const inList = new Set(rows.map(r => r.k)), m = itemMatcher(q);
+    return Object.entries(siteNames).filter(([k, n]) => !inList.has(k) && m({ k, n })).slice(0, 8).map(([k, n]) => ({ k, n }));
+  }, [q, rows, siteNames, counting]);
+  const addFromSite = async (x) => {
+    const row = { session_id: session.id, k: x.k, n: x.n || '', flags: ['added'], added_by: me };
+    const { error } = await supabase.from('count_items').insert(row);
+    if (error && !/duplicate/i.test(error.message)) { setErr(error.message); return; }
+    putItems([row]); setPick({ ...row, counted: null }); setQ('');
+  };
   const mine = useMemo(() => entries.filter(e => e.by === me && !e.deleted).sort((a, b) => b.at.localeCompare(a.at)), [entries, me]);
   const zoneName = (id) => zones.find(z => z.id === id)?.name || id || '—';
   const onCode = useCallback((code) => {
@@ -459,7 +472,20 @@ const Counter = ({ dark, card, muted, strong, btn, primary, input, me, full, ses
             ))}
           </ul>
         )}
-        {q.trim() && !found.length && !pick && (
+        {siteFound.length > 0 && !pick && (
+          <div className="space-y-1">
+            <p className={`text-xs font-semibold ${muted}`}>באתר, אבל לא ברשימת הספירה — לחיצה מוסיפה וסופרים:</p>
+            <ul className={`divide-y rounded-xl border border-dashed ${dark ? 'divide-slate-700 border-slate-600' : 'divide-slate-100 border-slate-300'}`}>
+              {siteFound.map(x => (
+                <li key={x.k}><button type="button" onClick={() => addFromSite(x)} className={`w-full text-right px-3 py-3 ${dark ? 'hover:bg-slate-700' : 'hover:bg-slate-50'}`}>
+                  <p className={`font-semibold ${strong}`}>{x.n || x.k}<span className="mr-2 text-[11px] font-semibold rounded px-1.5 py-0.5 bg-blue-100 text-blue-700">להוסיף לספירה</span></p>
+                  <p className={`text-xs ${muted}`}>{x.k}</p>
+                </button></li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {q.trim() && !found.length && !siteFound.length && !pick && (
           <div className={`text-sm ${muted} space-y-2`}>
             <p>לא נמצא פריט כזה ברשימת הספירה.</p>
             {counting && <button type="button" className={btn} onClick={() => setAdding(true)}><Plus className="w-4 h-4" />הוספת פריט שלא ברשימה</button>}

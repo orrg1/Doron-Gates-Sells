@@ -108,3 +108,10 @@ test('count units: asked by unit; pieces added up', async () => {
   assert.equal(parseQty('6+6+3.5'), 15.5); assert.equal(parseQty('12,5'), 12.5); assert.equal(parseQty('7'), 7); assert.equal(parseQty('0'), 0);
   assert.equal(parseQty('abc'), null); assert.equal(parseQty('-3'), null); assert.equal(parseQty(''), null);
 });
+
+test('stock outflow: parts taken out by a kit sale count as sold for the part', async () => {
+  const { usageFromSnapshots } = await import('../src/core/procModel.js');
+  const days = [{ d: '2026-10-01', s: { P: 50 } }, { d: '2026-11-01', s: { P: 30 } }];
+  const u = usageFromSnapshots({ stockHistory: { days }, salesLines: [{ k: 'KIT', d: '2026-10-15', q: 5 }], bom: { KIT: [{ k: 'P', q: 4 }] } });
+  assert.equal(u.P.outflow, 20); assert.equal(u.P.sold, 20);
+});

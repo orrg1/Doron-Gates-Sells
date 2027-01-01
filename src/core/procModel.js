@@ -513,7 +513,8 @@ export const importSuppliersOf = (purchaseLines = []) => {
 // Nights where hundreds of items jump with no sale or purchase behind them (a stock count / mass
 // adjustment posted in Priority) are left out, so a count correction never looks like usage.
 // Only items with a sensible balance at both ends are measured.
-export const usageFromSnapshots = ({ stockHistory, purchaseLines = [], salesLines = [] } = {}) => {
+// bom: kit → parts; a kit sold takes its parts out of stock, so that counts as sold for the parts (not a gap)
+export const usageFromSnapshots = ({ stockHistory, purchaseLines = [], salesLines = [], bom = {} } = {}) => {
   const days = (stockHistory?.days || []).slice().sort((a, b) => a.d < b.d ? -1 : 1);
   if (days.length < 2) return {};
   const d0 = days[0].d, d1 = days[days.length - 1].d;
@@ -524,7 +525,11 @@ export const usageFromSnapshots = ({ stockHistory, purchaseLines = [], salesLine
   const bucketOf = (d) => { if (!(d > d0 && d <= d1)) return -1; let lo = 1, hi = dates.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (dates[m] < d) lo = m + 1; else hi = m; } return lo; };
   const inB = [], soldB = [];
   purchaseLines.forEach(l => { if (l.junk || !l.k) return; const i = bucketOf(l.d); if (i < 0) return; (inB[i] ||= {})[l.k] = (inB[i][l.k] || 0) + (l.q || 0); });
-  salesLines.forEach(l => { if (l.x || !l.k) return; const i = bucketOf(l.d); if (i < 0) return; (soldB[i] ||= {})[l.k] = (soldB[i][l.k] || 0) + (l.q || 0); });
+  salesLines.forEach(l => {
+    if (l.x || !l.k) return; const i = bucketOf(l.d); if (i < 0) return;
+    (soldB[i] ||= {})[l.k] = (soldB[i][l.k] || 0) + (l.q || 0);
+    (bom?.[l.k] || []).forEach(c => { if (c.k && c.q > 0) soldB[i][c.k] = (soldB[i][c.k] || 0) + (l.q || 0) * c.q * (1 + (c.scrap || 0) / 100); });
+  });
   // pass 1: how many items moved with nothing behind them, per night
   const unexplained = [];
   { const cur = { ...days[0].s };
