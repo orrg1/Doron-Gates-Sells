@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Warehouse, Search, Plus, Minus, ClipboardCheck, History, Truck, AlertTriangle, X } from 'lucide-react';
+import { Warehouse, Search, Plus, Minus, ClipboardCheck, History, Truck, AlertTriangle, X, ChevronDown } from 'lucide-react';
 import { supabase } from './cloud.js';
 import { GADISH_KEY, GADISH_LOG_KEY, GADISH_DAYS_KEY, GADISH_BRING_KEY, MAIN_WH, SECOND_WH, applyGadishMove, gadishBringList } from './core/warehouse.js';
 
@@ -46,6 +46,8 @@ export default function GadishPage({ isDarkMode: dark, full = false, salesAvgDai
   const [gadish, setGadish] = useState(() => readJson(GADISH_KEY, {}));
   const [log, setLog] = useState(() => readJson(GADISH_LOG_KEY, []));
   const [days, setDaysState] = useState(() => Number(localStorage.getItem(GADISH_DAYS_KEY)) || 14);
+  const [bringFold, setBringFold] = useState(() => { try { return localStorage.getItem('gadishBringFold') || 'short'; } catch { return 'short'; } });
+  const setFold = (v) => { setBringFold(v); try { localStorage.setItem('gadishBringFold', v); } catch { /* */ } };
   const serverBring = useMemo(() => readJson(GADISH_BRING_KEY, null), []);
   const [by, setBy] = useState('');
   useEffect(() => { supabase.auth.getSession().then(({ data }) => setBy(data?.session?.user?.email || '')).catch(() => {}); }, []);
@@ -150,15 +152,20 @@ export default function GadishPage({ isDarkMode: dark, full = false, salesAvgDai
       {/* bring from גדיש */}
       {bring.length > 0 && (
         <div className={`${card} p-4`}>
-          <div className="flex items-center gap-2 flex-wrap mb-2">
-            <Truck className="w-5 h-5 text-orange-500" />
-            <h2 className={`font-bold ${strong}`}>להביא מ{SECOND_WH} ל{MAIN_WH}</h2>
+          <div className={`flex items-center gap-2 flex-wrap ${bringFold === 'closed' ? '' : 'mb-2'}`}>
+            <button type="button" onClick={() => setFold(bringFold === 'closed' ? 'short' : 'closed')} aria-expanded={bringFold !== 'closed'}
+              className="flex items-center gap-2 rounded-lg -m-1 p-1 hover:bg-slate-100 dark:hover:bg-slate-700/50">
+              <ChevronDown className={`w-4 h-4 ${muted} transition-transform ${bringFold === 'closed' ? 'rotate-90' : ''}`} />
+              <Truck className="w-5 h-5 text-orange-500" />
+              <h2 className={`font-bold ${strong}`}>להביא מ{SECOND_WH} ל{MAIN_WH}</h2>
+              <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300">{bring.length}</span>
+            </button>
             <span className={`text-xs ${muted}`}>ב{MAIN_WH} נשאר פחות מ-
               {full ? <input type="number" min="1" value={days} onChange={e => { const v = Math.max(1, Number(e.target.value) || 14); setDaysState(v); try { localStorage.setItem(GADISH_DAYS_KEY, String(v)); } catch { /* */ } }} aria-label="מספר ימים" className={`w-14 mx-1 px-1.5 py-0.5 rounded border text-xs ${dark ? 'bg-slate-900 border-slate-600' : 'border-slate-300'}`} /> : ` ${days} `}
               ימי מכירה{!salesAvgDaily && serverBring?.at ? ` · חושב ב-${new Date(serverBring.at).toLocaleString('he-IL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : ''}</span>
           </div>
-          <ul className="divide-y divide-slate-200/60 dark:divide-slate-700">
-            {bring.map(x => (
+          {bringFold !== 'closed' && <ul className="divide-y divide-slate-200/60 dark:divide-slate-700">
+            {(bringFold === 'all' ? bring : bring.slice(0, 5)).map(x => (
               <li key={x.k} className="py-2 flex items-center gap-2 flex-wrap text-sm">
                 <div className="flex-1 min-w-[10rem]">{nameEl(x.k, x.n)}<span className={`block text-xs ${muted}`}>{MAIN_WH} {fmt(x.main)}{x.perDay ? ` · מספיק לכ-${x.coverDays} ימים` : ''} · {SECOND_WH} {fmt(x.gadish)}</span></div>
                 <span className="font-bold text-orange-600 dark:text-orange-400">להביא {fmt(x.qty)}</span>
@@ -166,7 +173,12 @@ export default function GadishPage({ isDarkMode: dark, full = false, salesAvgDai
                 {open && open.k === x.k && open.from === 'bring' && <div className="w-full"><MoveForm item={x} kind="out" dark={dark} onCancel={() => setOpen(null)} onDone={(qty, note) => move(x.k, x.n, 'out', qty, note)} /></div>}
               </li>
             ))}
-          </ul>
+          </ul>}
+          {bringFold !== 'closed' && bring.length > 5 && (
+            <button type="button" onClick={() => setFold(bringFold === 'all' ? 'short' : 'all')} className={`mt-2 text-sm font-medium text-orange-600 dark:text-orange-400 hover:underline`}>
+              {bringFold === 'all' ? 'הצג פחות' : `הצג את כל ${bring.length}`}
+            </button>
+          )}
         </div>
       )}
 
