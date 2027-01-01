@@ -3623,14 +3623,15 @@ const renderProductRow = (p) => {
   useEffect(() => {
     if (!onCatalog) return;
     const supCodes = {};
+    const lastSold = {}; (salesLines || []).forEach(l => { if (l.k && !l.x && l.q > 0 && (!lastSold[l.k] || l.d > lastSold[l.k])) lastSold[l.k] = l.d; });
     const belowSet = new Set(), belowMin = {};
     priceCheckRows.forEach(r => { if (r.belowCost) { belowSet.add(r.k); belowMin[r.k] = { price: r.priceNow, cost: r.costNow, q12: r.q12 }; } });
     Object.values(supInfo.supPart || {}).forEach(m => Object.entries(m || {}).forEach(([k, c]) => { if (c) (supCodes[k] ||= []).push(c); }));
     onCatalog(productsAll.map(p => ({ key: p.key, sku: p.sku || '', name: p.name || '', family: p.family || itemsExtra?.[p.sku]?.fam || '',
-      stock: p.currentStock ?? null, incoming: p.incomingQty || 0, avg: p.avgMonthly || 0, lastSale: p.lastSalePriority || '',
+      stock: p.currentStock ?? null, incoming: p.incomingQty || 0, avg: p.avgMonthly || 0, lastSale: lastSold[p.sku] || p.lastSalePriority || '',
       supplier: p.supplier || '', cost: p.unitCost || 0, unit: itemsExtra?.[p.sku]?.unit || '', belowCost: !!belowSet.has(p.sku), below: belowMin[p.sku] || null, inactive: !!p.inactive, noSales: !!p.noSales, isNew: !!p.isNew,
       barcode: itemsExtra?.[p.sku]?.barcode || '', supCodes: (supCodes[p.sku] || []).join(' ') })));
-  }, [productsAll, onCatalog, itemsExtra, supInfo, priceCheckRows]);
+  }, [productsAll, onCatalog, itemsExtra, supInfo, priceCheckRows, salesLines]);
   const renderMargin = () => {
     const muted = isDarkMode?'text-slate-400':'text-slate-500', strong = isDarkMode?'text-slate-100':'text-slate-800';
     const box = `rounded-2xl border ${isDarkMode?'bg-slate-800 border-slate-700':'bg-white border-slate-200'}`;
