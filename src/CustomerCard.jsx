@@ -229,9 +229,9 @@ export default function CustomerCard({ id, onClose, isDarkMode, salesLines = [],
             </div>
             <button type="button" onClick={onClose} aria-label="סגור" autoFocus className={`p-2 rounded-full ${dark ? 'hover:bg-slate-700 text-slate-300' : 'hover:bg-slate-100 text-slate-500'}`}><X className="w-5 h-5" /></button>
           </div>
-          <div className="flex gap-1 flex-wrap mt-2" role="tablist">
+          <div className={`flex gap-0.5 flex-wrap mt-2 p-0.5 rounded-lg w-fit max-w-full ${dark ? 'bg-slate-900' : 'bg-slate-100'}`} role="tablist">
             {[['summary', 'סקירה'], ['products', `מוצרים ומחירים (${data.prices.rows.length})`], ['offer', 'מה להציע'], ['invoices', `חשבוניות (${data.invoices.length})`], ['debt', 'חוב וגבייה'], ['timeline', 'ציר זמן'], ['contacts', 'אנשי קשר'], ['marks', 'סימונים ומעקב']].map(([k, l]) => (
-              <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${tab === k ? 'bg-slate-900 text-white' : (dark ? 'text-slate-300 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-100')}`}>{l}</button>
+              <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} className={`px-2.5 py-1 rounded-md text-xs font-semibold ${tab === k ? (dark ? 'bg-slate-700 text-white' : 'bg-white text-slate-900 shadow-sm') : (dark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-800')}`}>{l}</button>
             ))}
           </div>
         </div>

@@ -224,10 +224,10 @@ const YearCountPage = ({ isDarkMode: dark, full = true, idbGet = null }) => {
         )}
         {session && <span className={`text-xs font-bold px-2 py-1 rounded-full ${session.status === 'counting' ? 'bg-emerald-100 text-emerald-800' : session.status === 'closed' ? 'bg-slate-200 text-slate-700' : 'bg-amber-100 text-amber-800'}`}>{STATUS[session.status]}</span>}
         {session && <span className={`text-xs ${muted}`}>{session.blind ? 'ספירה עיוורת' : 'הסופרים רואים את הכמות במערכת'}</span>}
-        <div className="flex gap-1 mr-auto flex-wrap">
+        <div role="tablist" aria-label="מסכי הספירה" className={`flex gap-0.5 mr-auto flex-wrap p-0.5 rounded-lg ${dark ? 'bg-slate-900' : 'bg-slate-100'}`}>
           {tabs.map(([id, l, Icon]) => (
-            <button key={id} type="button" onClick={() => setView(id)} aria-pressed={view === id}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-sm font-semibold ${view === id ? 'bg-emerald-600 text-white' : dark ? 'text-slate-300 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-100'}`}>
+            <button key={id} type="button" role="tab" onClick={() => setView(id)} aria-selected={view === id}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-semibold ${view === id ? (dark ? 'bg-slate-700 text-white' : 'bg-white text-slate-900 shadow-sm') : (dark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-800')}`}>
               <Icon className="w-4 h-4" />{l}
             </button>
           ))}

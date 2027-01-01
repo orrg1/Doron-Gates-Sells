@@ -4590,10 +4590,10 @@ const renderProductRow = (p) => {
                 </div>
               ))}
             </div>
-            <div role="tablist" aria-label="לשוניות כרטיס מוצר" className="flex gap-1 mt-3 -mb-px overflow-x-auto [scrollbar-width:none]">
+            <div role="tablist" aria-label="לשוניות כרטיס מוצר" className={`flex gap-0.5 mt-3 mb-2 p-0.5 rounded-lg w-fit max-w-full overflow-x-auto [scrollbar-width:none] ${isDarkMode?'bg-slate-900':'bg-slate-100'}`}>
               {tabs.map(([k, l]) => (
                 <button key={k} type="button" role="tab" aria-selected={tabOn(k)} onClick={()=>setDrawerTab(k)}
-                  className={`shrink-0 px-3.5 py-2 text-sm font-semibold border-b-2 transition-colors ${tabOn(k) ? 'border-blue-600 ' + (isDarkMode?'text-white':'text-slate-900') : 'border-transparent ' + (isDarkMode?'text-slate-400 hover:text-slate-200':'text-slate-500 hover:text-slate-800')}`}>{l}</button>
+                  className={`shrink-0 px-3.5 py-1.5 rounded-md text-sm font-semibold whitespace-nowrap transition-colors ${tabOn(k) ? (isDarkMode?'bg-slate-700 text-white':'bg-white text-slate-900 shadow-sm') : (isDarkMode?'text-slate-400 hover:text-slate-200':'text-slate-500 hover:text-slate-800')}`}>{l}</button>
               ))}
             </div>
           </div>
@@ -5676,7 +5676,7 @@ const renderProductRow = (p) => {
                     <td className={`px-3 py-2 ${strong}`}>{p ? <button type="button" onClick={()=>setDrawerKey(p.key)} className="text-right hover:underline">{p.name}</button> : (nameMap[k] || '—')}</td>
                     <td className="px-3 py-2 text-xs">{p?.supplier || '—'}</td>
                     <td className="px-3 py-2 text-xs tabular-nums">{p?.currentStock ?? '—'}</td>
-                    <td className="px-3 py-2 text-xs tabular-nums">{p?.avgMonthly ? p.avgMonthly.toFixed(p.avgMonthly<10?1:0) : '—'}</td>
+                    <td className="px-3 py-2 text-xs tabular-nums">{p?.avgMonthly ? p.avgMonthly.toFixed(p.avgMonthly<10?1:0) : ''}</td>
                     <td className="px-3 py-2"><button type="button" onClick={()=>setProductMark(k, null)} className={btn}>בטל סימון</button></td>
                   </tr>
                 ))}
@@ -5771,7 +5771,7 @@ const renderProductRow = (p) => {
                     <td className="px-3 py-2.5 text-xs">{pct(x.fxPct)}</td>
                     <td className="px-3 py-2.5 text-xs">{pct(x.ilsPct)}</td>
                     <td className={`px-3 py-2.5 text-xs font-bold tabular-nums ${rateCls(x.retRate)}`}>{x.retRate==null ? '—' : `${x.retRate.toFixed(1)}%`}<span className={`block text-[10px] font-normal ${muted}`}>{x.retQ ? `${Math.round(x.retQ)} מתוך ${Math.round(x.soldQ).toLocaleString()}` : ''}</span></td>
-                    <td className="px-3 py-2.5 text-xs tabular-nums">{x.retV ? formatShort(x.retV) : '—'}</td>
+                    <td className="px-3 py-2.5 text-xs tabular-nums">{x.retV ? formatShort(x.retV) : ''}</td>
                     <td className="px-3 py-2.5 text-xs max-w-[220px]">{x.topRet ? <><span className={`block truncate ${strong}`} title={x.topRet.n}>{x.topRet.n}</span><span className={muted}>{Math.round(x.topRet.retQ)} יח׳{x.topRet.rate!=null?` · ${x.topRet.rate.toFixed(0)}%`:''}</span></> : '—'}</td>
                     <td className="px-3 py-2.5 text-xs">{x.relScore==null ? <span className={muted}>—</span> : <span className={`font-bold tabular-nums ${x.relScore>=80?(isDarkMode?'text-emerald-300':'text-emerald-600'):x.relScore>=60?(isDarkMode?'text-orange-300':'text-orange-600'):'text-red-500'}`}>{x.relScore}</span>}</td>
                     <td className="px-3 py-2.5 text-xs tabular-nums">{x.rel?.ships ? <>{x.rel.delayed}/{x.rel.ships}{x.rel.delayed ? <span className={`block text-[10px] ${muted}`}>ממוצע {x.rel.avgDelay} ימי דחייה</span> : null}</> : '—'}</td>
@@ -5882,12 +5882,12 @@ const renderProductRow = (p) => {
                                   <td className={`px-3 py-1.5 text-xs font-mono whitespace-nowrap ${muted}`}><SkuLink sku={i.k}/></td>
                                   <td className={`px-3 py-1.5 ${strong}`}>{i.n}</td>
                                   <td className={`px-3 py-1.5 text-xs tabular-nums ${i.stock<=0?'text-red-500 font-bold':''}`}>{i.stock?.toLocaleString() ?? '—'}</td>
-                                  <td className="px-3 py-1.5 text-xs tabular-nums">{i.incoming ? i.incoming.toLocaleString() : '—'}</td>
-                                  <td className="px-3 py-1.5 text-xs tabular-nums">{i.avg ? i.avg.toFixed(i.avg<10?1:0) : '—'}</td>
+                                  <td className="px-3 py-1.5 text-xs tabular-nums">{i.incoming ? i.incoming.toLocaleString() : ''}</td>
+                                  <td className="px-3 py-1.5 text-xs tabular-nums">{i.avg ? i.avg.toFixed(i.avg<10?1:0) : ''}</td>
                                   <td className="px-3 py-1.5 text-xs tabular-nums">{i.cover}</td>
                                   <td className={`px-3 py-1.5 text-xs whitespace-nowrap ${i.late?'text-red-500 font-bold':''}`}>{i.late ? 'עכשיו' : isoToDisplay(i.orderAt)}</td>
                                   <td className={`px-3 py-1.5 text-xs tabular-nums font-bold ${strong}`}>{i.qtyNext.toLocaleString()}{!i.qty && <span className={`font-normal text-[10px] ${muted}`}> (הבאה)</span>}</td>
-                                  <td className="px-3 py-1.5 text-xs tabular-nums">{i.value ? formatShort(i.value) : '—'}</td>
+                                  <td className="px-3 py-1.5 text-xs tabular-nums">{i.value ? formatShort(i.value) : ''}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -6253,8 +6253,8 @@ const renderProductRow = (p) => {
                         <table className="w-full text-xs text-right min-w-[720px]"><thead className={muted}><tr><th className={td}>מוצר</th><th className={td}>מלאי</th><th className={td}>בדרך</th><th className={td}>יעד התכנון</th><th className={td}>אפשר לדחות</th><th className={td}>שווי</th><th className={td}>הזמנות</th></tr></thead>
                           <tbody>{sp.items.sort((a,b)=>b.value-a.value).map(x => (
                             <tr key={x.p.key}><td className={td}><button type="button" onClick={()=>setDrawerKey(x.p.key)} className="underline text-right">{x.p.name}</button><span className={`block font-mono ${muted}`}>{x.p.sku}</span></td>
-                              <td className={`${td} tabular-nums`}>{x.p.currentStock}</td><td className={`${td} tabular-nums`}>{x.p.incomingQty}</td><td className={`${td} tabular-nums`}>{Math.round(x.p.planTarget)}</td>
-                              <td className={`${td} tabular-nums font-bold`}>{x.qty}</td><td className={`${td} tabular-nums`}>{x.value ? formatShort(x.value) : '—'}</td>
+                              <td className={`${td} tabular-nums`}>{x.p.currentStock}</td><td className={`${td} tabular-nums`}>{x.p.incomingQty || ''}</td><td className={`${td} tabular-nums`}>{Math.round(x.p.planTarget)}</td>
+                              <td className={`${td} tabular-nums font-bold`}>{x.qty}</td><td className={`${td} tabular-nums`}>{x.value ? formatShort(x.value) : ''}</td>
                               <td className={td}><span className="font-mono">{x.pos.join(', ')}</span>{x.canChange ? <span className="block text-emerald-600">עוד לא יצא</span> : <span className={`block ${muted}`}>כבר במשלוח</span>}</td></tr>
                           ))}</tbody></table>
                       </div>
@@ -6266,7 +6266,7 @@ const renderProductRow = (p) => {
                       <div key={sp.name} className="mb-3">
                         <p className={`text-xs font-bold ${strong}`}>{sp.name} · הזמנות פתוחות: <span className="font-mono">{sp.pos.join(', ')}</span></p>
                         <table className="w-full text-xs text-right min-w-[560px]"><thead className={muted}><tr><th className={td}>מוצר</th><th className={td}>סטטוס</th><th className={td}>מלאי + בדרך</th><th className={td}>מומלץ להזמין</th><th className={td}>שווי</th></tr></thead>
-                          <tbody>{sp.items.map(p => <tr key={p.key}><td className={td}><button type="button" onClick={()=>setDrawerKey(p.key)} className="underline text-right">{p.name}</button><span className={`block font-mono ${muted}`}>{p.sku}</span></td><td className={td}><span className={`px-1.5 py-0.5 rounded ${procChipCls(p.status, isDarkMode)}`}>{PROC_STATUS_LABEL[p.status]}</span></td><td className={`${td} tabular-nums`}>{p.effectiveStock}</td><td className={`${td} tabular-nums font-bold`}>{p.suggestedOrder}</td><td className={`${td} tabular-nums`}>{p.orderCost ? formatShort(p.orderCost) : '—'}</td></tr>)}</tbody></table>
+                          <tbody>{sp.items.map(p => <tr key={p.key}><td className={td}><button type="button" onClick={()=>setDrawerKey(p.key)} className="underline text-right">{p.name}</button><span className={`block font-mono ${muted}`}>{p.sku}</span></td><td className={td}><span className={`px-1.5 py-0.5 rounded ${procChipCls(p.status, isDarkMode)}`}>{PROC_STATUS_LABEL[p.status]}</span></td><td className={`${td} tabular-nums`}>{p.effectiveStock}</td><td className={`${td} tabular-nums font-bold`}>{p.suggestedOrder}</td><td className={`${td} tabular-nums`}>{p.orderCost ? formatShort(p.orderCost) : ''}</td></tr>)}</tbody></table>
                       </div>
                     ))}
                   </>}
@@ -6342,7 +6342,7 @@ const renderProductRow = (p) => {
                     <td className="px-3 py-2 text-xs font-semibold">{pct(r.pricePct)}</td>
                     <td className="px-3 py-2 text-xs">{r.marginThen!=null?`${Math.round(r.marginThen)}%`:'—'} → <b className={r.marginNow!=null&&r.marginNow<r.marginThen-3?'text-red-500':''}>{r.marginNow!=null?`${Math.round(r.marginNow)}%`:'—'}</b></td>
                     <td className="px-3 py-2 text-xs tabular-nums">{r.q12.toLocaleString()}</td>
-                    <td className={`px-3 py-2 tabular-nums font-bold ${strong}`}>{r.lostYear ? formatShort(r.lostYear) : '—'}</td>
+                    <td className={`px-3 py-2 tabular-nums font-bold ${strong}`}>{r.lostYear ? formatShort(r.lostYear) : ''}</td>
                   </tr>
                 ))}
                 {!rows.length && <tr><td colSpan={9} className={`px-4 py-12 text-center ${muted}`}>אין מוצרים כאלה</td></tr>}
@@ -6414,7 +6414,7 @@ const renderProductRow = (p) => {
                       <td className="px-4 py-2.5 text-xs">{c.city || '—'}</td>
                       <td className="px-4 py-2.5 text-xs">{c.items.slice(0, 3).map(it => <span key={it.k} className="block truncate max-w-[320px]">{it.n} <span className={muted}>(קנה {it.hisQ})</span></span>)}{c.items.length > 3 && <span className={muted}>ועוד {c.items.length - 3}</span>}</td>
                       <td className="px-4 py-2.5 text-xs">{isoToDisplay(c.last)}</td>
-                      <td className={`px-4 py-2.5 tabular-nums font-bold ${strong}`}>{c.value ? formatShort(c.value) : '—'}</td>
+                      <td className={`px-4 py-2.5 tabular-nums font-bold ${strong}`}>{c.value ? formatShort(c.value) : ''}</td>
                     </tr>
                   ))}
                   {!excessWho.byCustomer.length && <tr><td colSpan={5} className={`px-4 py-12 text-center ${muted}`}>אין לקוחות כאלה</td></tr>}
@@ -6446,7 +6446,7 @@ const renderProductRow = (p) => {
                     <td className="px-4 py-2.5"><p className={`font-medium truncate max-w-[240px] ${strong}`} title={p.name}>{p.name}</p><p className={`text-[11px] font-mono ${muted}`}>{p.sku}</p></td>
                     <td className="px-4 py-2.5 text-xs">{p.supplier || '—'}</td>
                     <td className="px-4 py-2.5 tabular-nums">{p.currentStock.toLocaleString()}</td>
-                    <td className="px-4 py-2.5 tabular-nums">{p.incomingQty ? p.incomingQty.toLocaleString() : '—'}</td>
+                    <td className="px-4 py-2.5 tabular-nums">{p.incomingQty ? p.incomingQty.toLocaleString() : ''}</td>
                     <td className="px-4 py-2.5 tabular-nums">{p.avgMonthly.toFixed(p.avgMonthly<10?1:0)}</td>
                     <td className="px-4 py-2.5 tabular-nums">{p.coverMonths >= 99 ? '99+' : Math.round(p.coverMonths)} ח׳</td>
                     <td className="px-4 py-2.5 tabular-nums font-semibold">{p.excessQty.toLocaleString()}</td>
@@ -6742,7 +6742,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
                         <td className={`px-3 py-2 ${strong}`}>{p.name}</td>
                         <td className="px-3 py-2 text-xs tabular-nums">{p.avgMonthly.toFixed(p.avgMonthly<10?1:0)}</td>
                         <td className="px-3 py-2 text-xs tabular-nums">{p.currentStock ?? '—'}</td>
-                        <td className="px-3 py-2 text-xs tabular-nums">{p.incomingQty || '—'}</td>
+                        <td className="px-3 py-2 text-xs tabular-nums">{p.incomingQty || ''}</td>
                         <td className={`px-3 py-2 text-xs font-semibold ${soon?'text-red-500':''}`}>{until ? until.toLocaleDateString('he-IL') : '—'}</td>
                         <td className="px-3 py-2"><button type="button" onClick={()=>setProductMark(p.sku||p.key, 'keep')} className={`text-xs font-semibold underline ${isDarkMode?'text-emerald-300':'text-emerald-700'}`}>ממשיכים להזמין</button></td>
                       </tr>
@@ -6792,7 +6792,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
                         <p className={`text-sm font-semibold ${strong}`}>{p.incomingQty>0?`${p.incomingQty.toLocaleString()} יח׳`:'—'}</p>
                         {p.incomingQty>0 && eta && <p className={`text-xs truncate ${eta.delayed?(isDarkMode?'text-red-300':'text-red-700'):muted}`} title={eta.src==='ship'?'לפי דוח המשלח — משלוח שמשויך להזמנה':eta.src==='shipGuess'?'לפי המשלוח הקרוב של הספק — לא משויך להזמנה מסוימת':'לפי תאריך האספקה בהזמנה'}>{eta.cont?`${eta.cont} · `:''}{isoToDisplay(eta.iso)}{eta.delayed?' · באיחור':''}</p>}
                       </div>
-                      <div className={`text-sm tabular-nums ${muted}`}>{p.currentStock!=null && p.suggestedOrder>0 ? p.suggestedOrder.toLocaleString() : '—'}{p.currentStock!=null && p.suggestedOrder>0 && p.packSize>1 && <span className="block text-[11px]">{packText(p, p.suggestedOrder)}</span>}</div>
+                      <div className={`text-sm tabular-nums ${muted}`}>{p.currentStock!=null && p.suggestedOrder>0 ? p.suggestedOrder.toLocaleString() : ''}{p.currentStock!=null && p.suggestedOrder>0 && p.packSize>1 && <span className="block text-[11px]">{packText(p, p.suggestedOrder)}</span>}</div>
                       <div className="flex items-center gap-1">
                         <label htmlFor={`dq-${p.key}`} className="sr-only">כמות להזמנה — {p.name}</label>
                         <input id={`dq-${p.key}`} type="number" min="0" inputMode="numeric" value={q||''} placeholder="0"
@@ -7809,7 +7809,7 @@ ${rows.map((r, i) => `<tr><td class="n">${i + 1}</td><td>${esc(r.sku)}</td><td>$
                       <td className={`px-4 py-3 tabular-nums text-xs ${p.adjCovDays!=null&&p.adjCovDays<30?(isDarkMode?'text-red-400':'text-red-600'):(isDarkMode?'text-slate-400':'text-slate-500')}`}>
                         {p.adjCovDays??'—'}
                       </td>
-                      <td className={`px-4 py-3 tabular-nums ${isDarkMode?'text-slate-400':'text-slate-500'}`}>{p.suggestedOrder}</td>
+                      <td className={`px-4 py-3 tabular-nums ${isDarkMode?'text-slate-400':'text-slate-500'}`}>{p.suggestedOrder || ''}</td>
                       <td className={`px-4 py-3 tabular-nums font-bold ${isDarkMode?'text-blue-300':'text-blue-700'}`}>{p.adjOrder}</td>
                       <td className="px-4 py-3">
                         {p.orderDelta !== 0 && (
@@ -9960,8 +9960,8 @@ const App = ({ access = { full: true, areas: [] } }) => {
                   {custs.slice(0,200).map(c => (
                     <tr key={c.c} className={rowCls}>
                       <td className={`px-4 py-2.5 font-medium truncate max-w-[220px] ${strong}`} title={c.c}>{c.c}</td>
-                      <td className="px-4 py-2.5 tabular-nums">{c.goodsV ? formatShort(c.goodsV) : '—'}</td>
-                      <td className="px-4 py-2.5 tabular-nums">{c.moneyV ? formatShort(c.moneyV) : '—'}</td>
+                      <td className="px-4 py-2.5 tabular-nums">{c.goodsV ? formatShort(c.goodsV) : ''}</td>
+                      <td className="px-4 py-2.5 tabular-nums">{c.moneyV ? formatShort(c.moneyV) : ''}</td>
                       <td className="px-4 py-2.5 tabular-nums">{c.share!=null ? `${c.share.toFixed(1)}%` : '—'}</td>
                       <td className="px-4 py-2.5 tabular-nums">{c.n}</td>
                     </tr>
@@ -10057,7 +10057,7 @@ const App = ({ access = { full: true, areas: [] } }) => {
                       <td className="px-3 py-2.5 tabular-nums" title={f.prevMargin!=null ? `בתקופה הקודמת: ${f.prevMargin.toFixed(1)}% (העלות אז מוערכת לפי שינוי מחיר הספק בחשבוניות)` : ''}>{f.marginDelta==null ? <span className={muted}>—</span> : <span className={`font-semibold ${f.marginDelta < -3 ? 'text-red-500' : f.marginDelta > 3 ? 'text-emerald-500' : ''}`} dir="ltr">{f.marginDelta>0?'+':''}{f.marginDelta.toFixed(1)} נק׳</span>}</td>
                       <td className="px-3 py-2.5 tabular-nums cursor-help" title="כמה מק״טים שונים של המותג נמכרו בתקופה">{f.skus}</td>
                       <td className="px-3 py-2.5 tabular-nums cursor-help" title="לכמה לקוחות שונים נמכר המותג בתקופה">{f.customers}</td>
-                      <td className="px-3 py-2.5 tabular-nums cursor-help" title="שווי המלאי של המותג היום, לפי העלות הממוצעת בכרטיס הפריט">{f.stockV ? formatShort(f.stockV) : '—'}</td>
+                      <td className="px-3 py-2.5 tabular-nums cursor-help" title="שווי המלאי של המותג היום, לפי העלות הממוצעת בכרטיס הפריט">{f.stockV ? formatShort(f.stockV) : ''}</td>
                       <td className="px-3 py-2.5 tabular-nums cursor-help" title="לכמה חודשים המלאי הנוכחי מספיק, בקצב המכירות של התקופה שנבחרה">{f.coverMonths!=null ? `${f.coverMonths.toFixed(1)} ח׳` : '—'}</td>
                       <td className="px-3 py-2.5"><div className="flex flex-wrap gap-1">{f.flags.length ? f.flags.map(k => <span key={k} title={FLAGS[k].why} className={`text-[11px] font-bold px-1.5 py-0.5 rounded whitespace-nowrap ${FLAGS[k].cls}`}>{FLAGS[k].label}</span>) : <span className={`text-[11px] ${isDarkMode?'text-emerald-300':'text-emerald-700'}`}>תקין</span>}</div></td>
                     </tr>

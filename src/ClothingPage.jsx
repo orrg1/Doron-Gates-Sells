@@ -572,11 +572,11 @@ export default function ClothingPage({ isDarkMode: dark }) {
         ))}
       </section>
       <div className={`flex items-center gap-2 max-sm:sticky max-sm:-top-3 max-sm:z-20 max-sm:-mx-3 max-sm:px-3 max-sm:py-1.5 ${dark ? 'max-sm:bg-slate-950' : 'max-sm:bg-slate-50'}`}>
-        <div role="tablist" aria-label="תצוגות ביגוד" className={`flex items-center gap-1 rounded-xl p-1 border shadow-sm overflow-x-auto [scrollbar-width:none] max-sm:w-full ${dark ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
+        <div role="tablist" aria-label="תצוגות ביגוד" className={`flex items-center gap-0.5 rounded-lg p-0.5 overflow-x-auto [scrollbar-width:none] max-sm:w-full ${dark ? 'bg-slate-900' : 'bg-slate-100'}`}>
           {TABS.map(([k, l, b]) => (
             <button key={k} type="button" role="tab" aria-selected={view === k} onClick={() => setView(k)}
-              className={`shrink-0 flex items-center gap-2 px-3 py-2.5 rounded-lg text-sm font-semibold whitespace-nowrap ${view === k ? (dark ? 'bg-slate-200 text-slate-900' : 'bg-slate-900 text-white') : (dark ? 'text-slate-300 hover:bg-slate-700' : 'text-slate-600 hover:bg-slate-100')}`}>
-              {k === 'settings' && <Settings className="w-4 h-4" />}{l}{b != null && <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${view === k ? 'bg-white/20' : (dark ? 'bg-slate-700' : 'bg-slate-100')}`}>{b}</span>}
+              className={`shrink-0 flex items-center gap-2 px-3 py-2 rounded-md text-sm font-semibold whitespace-nowrap ${view === k ? (dark ? 'bg-slate-700 text-white' : 'bg-white text-slate-900 shadow-sm') : (dark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-800')}`}>
+              {k === 'settings' && <Settings className="w-4 h-4" />}{l}{b != null && <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${dark ? 'bg-slate-800' : 'bg-slate-200/70'}`}>{b}</span>}
             </button>
           ))}
         </div>

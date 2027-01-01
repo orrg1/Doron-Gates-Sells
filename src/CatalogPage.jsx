@@ -76,7 +76,7 @@ export default function CatalogPage({ rows = [], isDarkMode: dark, onOpen, loadi
         <div className="flex flex-wrap items-center gap-1.5">
           {CHIPS.map(([k, t]) => (
             <button key={k} type="button" aria-pressed={chip === k} onClick={() => { setChip(k); setLimit(150); }}
-              className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${chip === k ? 'bg-blue-600 border-blue-600 text-white' : dark ? 'border-slate-600 text-slate-300' : 'border-slate-300 text-slate-600 bg-white'}`}>
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${chip === k ? 'bg-slate-900 text-white border-slate-900' : dark ? 'border-slate-600 text-slate-300 hover:bg-slate-700' : 'border-slate-200 text-slate-600 bg-white hover:bg-slate-50'}`}>
               {t} <span className="opacity-70">{counts[k].toLocaleString()}</span>
             </button>
           ))}
