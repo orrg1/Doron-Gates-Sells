@@ -34,6 +34,11 @@ var getDateVal = (s) => {
   const [m, y] = s.split("-");
   return (parseInt(y) + 2e3) * 100 + (HebrewMonthsReverse[m] || 0);
 };
+var isCurrentMonthKey = (s, now = Date.now()) => {
+  const d = new Date(now);
+  return getDateVal(s) >= d.getFullYear() * 100 + d.getMonth() + 1;
+};
+var dropPartialMonth = (months, on, min = 1) => on && months.length > min && isCurrentMonthKey(months[months.length - 1]) ? months.slice(0, -1) : months;
 var parsePriorityOrders = (rows) => {
   if (!rows.length) return [];
   const norm = (s) => (s || "").toString().trim();
@@ -2197,7 +2202,7 @@ var computeProducts = (ctx) => {
     (subFromOf[r.to] ||= []).push({ sku: sec, type: r.type, name: map[sec]?.name || itemsExtra?.[sec]?.name || sec });
   });
   let allMonthsFull = [...new Set(salesData.map((d) => d.date).filter(Boolean))].sort((a, b) => getDateVal(a) - getDateVal(b));
-  if (excludeCurrentMonth && allMonthsFull.length > 1) allMonthsFull = allMonthsFull.slice(0, -1);
+  allMonthsFull = dropPartialMonth(allMonthsFull, excludeCurrentMonth);
   const allMonths = avgWindowMonths === 0 ? allMonthsFull : allMonthsFull.slice(-avgWindowMonths);
   const windowMonthSet = new Set(allMonths);
   const fullMonthSet = new Set(allMonthsFull);
@@ -2927,7 +2932,7 @@ var buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDetail = fal
   const excessValue = excess.reduce((a, p) => a + (p.excessValue || 0), 0);
   const excessPOs = excess.filter((p) => p.poExcess > 0);
   const sum = (a, b) => salesLinesAll.filter((l) => l.d >= a && l.d <= b && l.v > 0).reduce((s, l) => s + l.v, 0);
-  const w0 = iso2(now - 6 * DAY_MS), ly0 = iso2(now - (365 + 6) * DAY_MS), ly1 = iso2(now - 365 * DAY_MS);
+  const w0 = iso2(now - 6 * DAY_MS), ly0 = iso2(now - (364 + 6) * DAY_MS), ly1 = iso2(now - 364 * DAY_MS);
   const week = { v: sum(w0, today), lastYear: sum(ly0, ly1), from: w0, to: today };
   const productMoves = trendingProducts(salesLinesAll, { now, products, names: app.procurementNames || {}, purchaseLines, stockHistory: sets.stockHistory, currentStock: stockMap, inactive });
   const ret = returnsAnalysis(salesLinesAll, { fromIso: iso2(now - 30 * DAY_MS), toIso: today });
