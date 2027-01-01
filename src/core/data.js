@@ -30,6 +30,10 @@ export const getDateVal = (s) => {
   const [m, y] = s.split('-');
   return ((parseInt(y)+2000) * 100) + (HebrewMonthsReverse[m] || 0);
 };
+// is this month key ("ינואר-27") the current calendar month (or later)? — only such a month is partial.
+// After a month (or a year) turns, the last month in the data is complete and must not be dropped.
+export const isCurrentMonthKey = (s, now = Date.now()) => { const d = new Date(now); return getDateVal(s) >= d.getFullYear() * 100 + d.getMonth() + 1; };
+export const dropPartialMonth = (months, on, min = 1) => (on && months.length > min && isCurrentMonthKey(months[months.length - 1])) ? months.slice(0, -1) : months;
 
 export const monthsDiff = (a, b) => {
   if (!a || !b) return 1;
@@ -1183,10 +1187,26 @@ export const salesOverview = (lines = [], { now = Date.now() } = {}) => {
   const thisMonth = Number(today.slice(5, 7));
   const months = Array.from({ length: 12 }, (_, i) => { const k = String(i + 1).padStart(2, '0'); const b = byMonth[k] || { cur: 0, prev: 0 }; return { m: i + 1, cur: i + 1 <= thisMonth ? Math.round(b.cur) : null, prev: Math.round(b.prev) }; });
   const weeks = []; for (let t = Date.parse(w12); t <= now; t += 7 * DAY) { const w = iso(t); weeks.push({ w, v: Math.round(byWeek[w] || 0) }); }
+  // Fair comparison: the same number of work days (Sun–Thu) from the start of the period last year, up to the last day
+  // that has sales data (a night sync or a Friday doesn't make the current period look short). Too few work days → 'early'.
+  const isWork = (d) => new Date(d + 'T00:00:00Z').getUTCDay() <= 4;
+  const addDay = (d, n = 1) => iso(Date.parse(d + 'T00:00:00Z') + n * DAY);
+  const workDays = (a, b) => { let n = 0; for (let d = a; d <= b; d = addDay(d)) if (isWork(d)) n++; return n; };
+  const dataEnd = lastDate && lastDate < today ? lastDate : today;
+  const period = (start) => {
+    const n = start <= dataEnd ? workDays(start, dataEnd) : 0;
+    const lyStart = ly(start), lyCap = ly(today);
+    let lyEnd = null;
+    if (n > 0) { let c = 0; for (let d = lyStart; d <= lyCap || c < n; d = addDay(d)) { if (isWork(d)) c++; if (c >= n) { lyEnd = d; break; } if (d > addDay(lyCap, 40)) break; } }
+    return { v: sum(start, today), ly: lyEnd ? sum(lyStart, lyEnd) : 0, lyTo: lyEnd, work: n, early: n < 3 };
+  };
+  const mP = period(mStart), yP = period(yStart);
+  // last 7 days against the 7 days 52 weeks earlier — the same weekdays
+  const wLy0 = iso(Date.parse(w0) - 364 * DAY), wLy1 = iso(now - 364 * DAY);
   return {
-    mtd: sum(mStart, today), mtdLY: sum(ly(mStart), ly(today)),
-    ytd: sum(yStart, today), ytdLY: sum(ly(yStart), ly(today)),
-    week: sum(w0, today), weekLY: sum(ly(w0), ly(today)),
+    mtd: mP.v, mtdLY: mP.ly, mtdLYTo: mP.lyTo, mtdWork: mP.work, mtdEarly: mP.early,
+    ytd: yP.v, ytdLY: yP.ly, ytdLYTo: yP.lyTo, ytdWork: yP.work, ytdEarly: yP.early,
+    week: sum(w0, today), weekLY: sum(wLy0, wLy1),
     customersMonth: monthCust.size, newCustomers: newCust, lastDate,
     months, weeks, topCustomers: Object.values(cust30).sort((a, b) => b.v - a.v).slice(0, 8),
     hasLastYear: lines.some(l => l.d <= ly(mStart)),

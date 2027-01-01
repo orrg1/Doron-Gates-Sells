@@ -89,8 +89,10 @@ export const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null,
   const countPending = useMemo(() => { try { return (JSON.parse(localStorage.getItem('stockCount') || '{}').items || []).filter(x => x.counted != null && x.sysAtCount != null && x.counted !== x.sysAtCount && !x.done).length; } catch { return 0; } }, []);
   const muted = isDarkMode ? 'text-slate-400' : 'text-slate-500', strong = isDarkMode ? 'text-slate-100' : 'text-slate-800';
   const card = `rounded-2xl border ${isDarkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`;
-  const vsLY = (cur, prev) => {
-    if (!sales.hasLastYear || !prev) return null;
+  const vsLY = (cur, prev, early = false) => {
+    if (!sales.hasLastYear) return null;
+    if (early) return <span className={`text-xs font-semibold ${muted}`}>מוקדם להשוות</span>;
+    if (!prev) return null;
     const pct = (cur / prev - 1) * 100;
     return <span className={`text-xs font-bold ${pct >= 0 ? 'text-emerald-500' : 'text-red-500'}`} dir="ltr">{pct >= 0 ? '▲' : '▼'} {Math.abs(pct).toFixed(0)}%</span>;
   };
@@ -105,9 +107,9 @@ export const OverviewPage = ({ isDarkMode, setActiveTab, onOpenCustomers = null,
   }
   const o = digest?.overview;
   const kpis = [
-    ['החודש עד היום', formatShort(sales.mtd), vsLY(sales.mtd, sales.mtdLY), sales.hasLastYear ? `אשתקד באותם ימים ${formatShort(sales.mtdLY)}` : ''],
-    ['מתחילת השנה', formatShort(sales.ytd), vsLY(sales.ytd, sales.ytdLY), sales.hasLastYear ? `אשתקד ${formatShort(sales.ytdLY)}` : ''],
-    ['7 הימים האחרונים', formatShort(sales.week), vsLY(sales.week, sales.weekLY), sales.hasLastYear ? `אותו שבוע אשתקד ${formatShort(sales.weekLY)}` : ''],
+    ['החודש עד היום', formatShort(sales.mtd), vsLY(sales.mtd, sales.mtdLY, sales.mtdEarly), !sales.hasLastYear ? '' : sales.mtdEarly ? (sales.mtdWork ? `רק ${sales.mtdWork} ימי עבודה` : 'עוד אין ימי עבודה החודש') : `אשתקד ב-${sales.mtdWork} ימי עבודה ${formatShort(sales.mtdLY)}`],
+    ['מתחילת השנה', formatShort(sales.ytd), vsLY(sales.ytd, sales.ytdLY, sales.ytdEarly), !sales.hasLastYear ? '' : sales.ytdEarly ? (sales.ytdWork ? `רק ${sales.ytdWork} ימי עבודה` : 'עוד אין ימי עבודה השנה') : `אשתקד ב-${sales.ytdWork} ימי עבודה ${formatShort(sales.ytdLY)}`],
+    ['7 הימים האחרונים', formatShort(sales.week), vsLY(sales.week, sales.weekLY), sales.hasLastYear ? `אותם ימים לפני שנה ${formatShort(sales.weekLY)}` : ''],
     ['לקוחות שקנו החודש', sales.customersMonth.toLocaleString(), null, sales.newReliable ? `${sales.newCustomers} מהם חדשים` : ''],
   ];
   const actions = [

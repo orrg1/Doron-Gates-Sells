@@ -183,9 +183,9 @@ export const buildDigest = ({ app = {}, sets = {} }, { now = Date.now(), withDet
   const excessValue = excess.reduce((a, p) => a + (p.excessValue || 0), 0);
   const excessPOs = excess.filter(p => p.poExcess > 0);
 
-  // 5. sales: last 7 days vs the same 7 days a year ago; products on the move; returns
+  // 5. sales: last 7 days vs the same weekdays 52 weeks ago; products on the move; returns
   const sum = (a, b) => salesLinesAll.filter(l => l.d >= a && l.d <= b && l.v > 0).reduce((s, l) => s + l.v, 0);
-  const w0 = iso(now - 6 * DAY_MS), ly0 = iso(now - (365 + 6) * DAY_MS), ly1 = iso(now - 365 * DAY_MS);
+  const w0 = iso(now - 6 * DAY_MS), ly0 = iso(now - (364 + 6) * DAY_MS), ly1 = iso(now - 364 * DAY_MS); // 52 weeks back: the same weekdays
   const week = { v: sum(w0, today), lastYear: sum(ly0, ly1), from: w0, to: today };
   // Products on the move: last 30 days vs the monthly pace of the 90 days before them.
   const productMoves = trendingProducts(salesLinesAll, { now, products, names: app.procurementNames || {}, purchaseLines, stockHistory: sets.stockHistory, currentStock: stockMap, inactive });

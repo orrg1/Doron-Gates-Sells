@@ -134,3 +134,24 @@ test('cost hints: last buy, kit, similar name, sale-based', async () => {
   assert.equal(h.S.src, 'sale'); assert.equal(h.S.cost, 90);
   assert.equal(h.NONE, undefined);
 });
+
+test('sales overview: early in the period → no comparison; same work days last year', async () => {
+  const { salesOverview } = await import('../src/core/data.js');
+  const lines = [{ d: '2026-01-01', v: 11000 }, { d: '2026-01-04', v: 500 }, { d: '2026-12-31', v: 100 }, { d: '2025-12-01', v: 1 }];
+  const s = salesOverview(lines, { now: Date.parse('2027-01-01T12:00:00Z') });
+  assert.equal(s.mtdEarly, true); assert.equal(s.ytdEarly, true); assert.equal(s.mtd, 0);
+  // mid-January: 2027-01-03 (Sun)..01-14 (Thu) = 10 work days; 2026 from 01-01 (Thu): 10th work day is 01-14
+  const l2 = [...lines, { d: '2027-01-14', v: 9000 }, { d: '2026-01-15', v: 777 }];
+  const s2 = salesOverview(l2, { now: Date.parse('2027-01-14T12:00:00Z') });
+  assert.equal(s2.mtdEarly, false); assert.equal(s2.mtdWork, 10); assert.equal(s2.mtdLYTo, '2026-01-14'); assert.equal(s2.mtdLY, 11500);
+});
+
+test('partial month: only the current calendar month is dropped', async () => {
+  const { dropPartialMonth } = await import('../src/core/data.js');
+  const now = new Date(); const heb = ['ינו','פבר','מרץ','אפר','מאי','יונ','יול','אוג','ספט','אוק','נוב','דצמ'];
+  const key = (d) => `${heb[d.getMonth()]}-${String(d.getFullYear()).slice(2)}`;
+  const cur = key(now), prev = key(new Date(now.getFullYear(), now.getMonth() - 1, 1)), prev2 = key(new Date(now.getFullYear(), now.getMonth() - 2, 1));
+  assert.deepEqual(dropPartialMonth([prev2, prev, cur], true), [prev2, prev]);
+  assert.deepEqual(dropPartialMonth([prev2, prev], true), [prev2, prev]); // month turned, no data yet for it → keep the complete one
+  assert.deepEqual(dropPartialMonth([prev2, prev, cur], false), [prev2, prev, cur]);
+});

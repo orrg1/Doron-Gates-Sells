@@ -1,7 +1,7 @@
 // ─── Procurement model (shared by the website and the server) ─────────
 // The product plan, open-order enrichment and lead-time choice — pure functions,
 // so the weekly email shows exactly the numbers the procurement page shows.
-import { getDateVal, calcOrderPlan, isoToMonthKey, parseFlexDate, startOfToday, DAY_MS } from './data.js';
+import { getDateVal, dropPartialMonth, calcOrderPlan, isoToMonthKey, parseFlexDate, startOfToday, DAY_MS } from './data.js';
 
 // ─── PROCUREMENT STATUS — one status and at most one note per row ─────
 // Items whose Priority product family is "ייצור עצמי" are made in-house: they are planned
@@ -120,7 +120,7 @@ export const computeProducts = (ctx) => {
   // averages, trend, forecast — rather than let a partial month masquerade as
   // a real data point (which would otherwise look like a false decline).
   let allMonthsFull = [...new Set(salesData.map(d=>d.date).filter(Boolean))].sort((a,b)=>getDateVal(a)-getDateVal(b));
-  if (excludeCurrentMonth && allMonthsFull.length > 1) allMonthsFull = allMonthsFull.slice(0, -1);
+  allMonthsFull = dropPartialMonth(allMonthsFull, excludeCurrentMonth);
   // Window months — for average calculation (default: last 12 months)
   const allMonths = avgWindowMonths === 0
     ? allMonthsFull
